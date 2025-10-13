@@ -1,22 +1,29 @@
 {
   "expo": {
-    "name": "AI Fitness Trainer",
+    "name": "FitMe",
     "slug": "ai-fitness-trainer",
-    "version": "1.0.0",
+    "version": "2.1.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "aifitnesstrainer",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true
+        }
+      }
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#ffffff"
       },
-      "edgeToEdgeEnabled": true
+      "edgeToEdgeEnabled": true,
+      "usesCleartextTraffic": true,
+      "package": "com.joelmark26.aifitnesstrainer"
     },
     "web": {
       "bundler": "metro",
@@ -33,13 +40,27 @@
           "resizeMode": "contain",
           "backgroundColor": "#ffffff"
         }
+      ],
+      "expo-sqlite",
+      "expo-video",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
       ]
     ],
     "experiments": {
       "typedRoutes": true
     },
     "extra": {
-      "ngcApiKey": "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"
+      "ngcApiKey": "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",
+      "router": {},
+      "eas": {
+        "projectId": "3f8464f9-dacd-46e2-a2db-1fb318aa5366"
+      }
     }
   }
 }

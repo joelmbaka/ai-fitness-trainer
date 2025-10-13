@@ -1,21 +1,24 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useEffect, useState } from 'react';
 import {
-    Dimensions,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TouchableOpacity,
-    View,
+  Dimensions,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+  ImageBackground,
 } from 'react-native';
+import { generateDayName } from '../utils/dateUtils';
+import { useAppSelector } from '../../store';
 
 const { width } = Dimensions.get('window');
 
 interface WorkoutDay {
   day_number: number;
-  day_name: string;
   workout_type: string;
   estimated_duration: number;
+  date?: string;
   exercises: any[];
   warm_up: string[];
   cool_down: string[];
@@ -37,7 +40,7 @@ interface WorkoutPlan {
 }
 
 interface DashboardProps {
-  onStartWorkout: (workout: WorkoutDay, planId: string) => void;
+  onStartWorkout: (workout: WorkoutDay, planId: string, resumeFromPartial?: boolean) => void;
   onViewFullPlan: () => void;
 }
 
@@ -46,6 +49,12 @@ const Dashboard: React.FC<DashboardProps> = ({ onStartWorkout, onViewFullPlan })
   const [todaysWorkout, setTodaysWorkout] = useState<WorkoutDay | null>(null);
   const [completedWorkouts, setCompletedWorkouts] = useState<number>(0);
   const [currentWeek, setCurrentWeek] = useState<number>(1);
+  const [todayCompleted, setTodayCompleted] = useState<boolean>(false);
+  const [partialProgress, setPartialProgress] = useState<any>(null);
+  const [completionData, setCompletionData] = useState<any>(null);
+
+  const userNameRaw = useAppSelector((state) => state.userOnboarding.userName);
+  const userName = (userNameRaw || '').trim();
 
   useEffect(() => {
     loadDashboardData();
@@ -53,9 +62,12 @@ const Dashboard: React.FC<DashboardProps> = ({ onStartWorkout, onViewFullPlan })
 
   const loadDashboardData = async () => {
     try {
-      const [storedPlan, progressData] = await Promise.all([
+      const today = new Date().toDateString();
+      const [storedPlan, progressData, completedToday, partialToday] = await Promise.all([
         AsyncStorage.getItem('currentWorkoutPlan'),
-        AsyncStorage.getItem('workoutProgress')
+        AsyncStorage.getItem('workoutProgress'),
+        AsyncStorage.getItem('completedWorkouts'),
+        AsyncStorage.getItem('partialWorkouts')
       ]);
 
       if (storedPlan) {
@@ -73,14 +85,31 @@ const Dashboard: React.FC<DashboardProps> = ({ onStartWorkout, onViewFullPlan })
         setCompletedWorkouts(progress.completedWorkouts || 0);
         setCurrentWeek(progress.currentWeek || 1);
       }
+
+      // Check if today's workout is completed
+      if (completedToday) {
+        const completed = JSON.parse(completedToday);
+        if (completed[today]) {
+          setTodayCompleted(true);
+          setCompletionData(completed[today]);
+        }
+      }
+
+      // Check for partial progress
+      if (partialToday) {
+        const partial = JSON.parse(partialToday);
+        if (partial[today] && !todayCompleted) {
+          setPartialProgress(partial[today]);
+        }
+      }
     } catch (error) {
       console.error('Failed to load dashboard data:', error);
     }
   };
 
-  const handleStartTodaysWorkout = () => {
+  const handleStartTodaysWorkout = (resumeFromPartial: boolean = false) => {
     if (todaysWorkout && workoutPlan) {
-      onStartWorkout(todaysWorkout, workoutPlan.plan_id);
+      onStartWorkout(todaysWorkout, workoutPlan.plan_id, resumeFromPartial);
     }
   };
 
@@ -111,10 +140,17 @@ const Dashboard: React.FC<DashboardProps> = ({ onStartWorkout, onViewFullPlan })
   return (
     <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
       {/* Header */}
-      <View style={styles.header}>
-        <Text style={styles.greeting}>Ready to crush it? 💪</Text>
-        <Text style={styles.subtitle}>Your fitness journey continues</Text>
-      </View>
+      <ImageBackground
+        source={require('../../assets/images/header-bg.png')}
+        resizeMode="cover"
+        style={styles.header}
+      >
+        <View style={styles.headerOverlay} />
+        <Text style={styles.greeting}>
+          {userName ? `Let's do this, ${userName} 💪` : 'Ready to crush it? 💪'}
+        </Text>
+        <Text style={styles.subtitle}>Look Better, Feel Better</Text>
+      </ImageBackground>
 
       {/* Progress Overview */}
       <View style={styles.progressCard}>
@@ -138,20 +174,64 @@ const Dashboard: React.FC<DashboardProps> = ({ onStartWorkout, onViewFullPlan })
       {/* Today's Workout */}
       <View style={styles.workoutCard}>
         <Text style={styles.cardTitle}>Today's Session</Text>
-        {todaysWorkout ? (
+        {todayCompleted ? (
+          // Completed State
+          <>
+            <View style={styles.completedWorkout}>
+              <Text style={styles.completedTitle}>✅ Workout Complete!</Text>
+              <Text style={styles.completedWorkoutName}>{completionData?.workoutName}</Text>
+              <Text style={styles.completedTime}>
+                Completed at {new Date(completionData?.completedAt).toLocaleTimeString()}
+              </Text>
+              <Text style={styles.completedCount}>
+                🏋️ {completionData?.exercisesCompleted} exercises completed
+              </Text>
+            </View>
+              <View style={styles.motivationSection}>
+              <Text style={styles.motivationTitle}>🎉 Great Job!</Text>
+              <Text style={styles.motivationText}>
+                You've successfully completed today's workout. See you tomorrow for the next challenge!
+              </Text>
+            </View>
+          </>
+        ) : partialProgress ? (
+          // Partial Progress State
           <>
             <View style={styles.workoutInfo}>
-              <Text style={styles.workoutName}>{todaysWorkout.day_name}</Text>
+              <Text style={styles.workoutName}>{partialProgress.workoutName || generateDayName(todaysWorkout?.date, todaysWorkout?.workout_type, todaysWorkout?.day_number)}</Text>
+              <Text style={styles.partialProgressText}>
+                Progress: Exercise {partialProgress.currentExercise} of {partialProgress.totalExercises}
+              </Text>
+              <View style={styles.progressBarContainer}>
+                <View style={styles.progressBar}>
+                  <View style={[styles.progressFill, { width: `${partialProgress.progressPercentage}%` }]} />
+                </View>
+                <Text style={styles.progressText}>
+                  {Math.round(partialProgress.progressPercentage)}% Complete
+                </Text>
+              </View>
+            </View>
+            
+            <TouchableOpacity style={styles.continueButton} onPress={() => handleStartTodaysWorkout(true)}>
+              <Text style={styles.continueButtonText}>▶️ Continue Workout</Text>
+            </TouchableOpacity>
+          </>
+        ) : todaysWorkout ? (
+          // Ready to Start State
+          <>
+            <View style={styles.workoutInfo}>
+              <Text style={styles.workoutName}>{generateDayName(todaysWorkout.date, todaysWorkout.workout_type, todaysWorkout.day_number)}</Text>
               <Text style={styles.workoutType}>{todaysWorkout.workout_type}</Text>
               <Text style={styles.workoutDuration}>⏱️ {todaysWorkout.estimated_duration} minutes</Text>
               <Text style={styles.exerciseCount}>🏋️ {todaysWorkout.exercises.length} exercises</Text>
             </View>
             
-            <TouchableOpacity style={styles.startButton} onPress={handleStartTodaysWorkout}>
+            <TouchableOpacity style={styles.startButton} onPress={() => handleStartTodaysWorkout(false)}>
               <Text style={styles.startButtonText}>🚀 Start Workout</Text>
             </TouchableOpacity>
           </>
         ) : (
+          // No Workout State
           <View style={styles.noWorkout}>
             <Text style={styles.noWorkoutText}>No workout scheduled for today</Text>
             <Text style={styles.restDayText}>Perfect time for recovery! 😌</Text>
@@ -197,7 +277,10 @@ const styles = StyleSheet.create({
   header: {
     padding: 20,
     paddingTop: 60,
-    backgroundColor: '#4CAF50',
+  },
+  headerOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.35)',
   },
   greeting: {
     fontSize: 24,
@@ -359,17 +442,6 @@ const styles = StyleSheet.create({
     borderLeftWidth: 4,
     borderLeftColor: '#ff9800',
   },
-  motivationTitle: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#f57c00',
-    marginBottom: 8,
-  },
-  motivationText: {
-    fontSize: 14,
-    color: '#e65100',
-    lineHeight: 20,
-  },
   emptyState: {
     flex: 1,
     justifyContent: 'center',
@@ -397,6 +469,88 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   primaryButtonText: {
+    color: 'white',
+    fontSize: 18,
+    fontWeight: 'bold',
+  },
+  completedWorkout: {
+    alignItems: 'center',
+    paddingVertical: 20,
+  },
+  completedTitle: {
+    fontSize: 20,
+    fontWeight: 'bold',
+    color: '#4CAF50',
+    marginBottom: 8,
+  },
+  completedWorkoutName: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#333',
+    marginBottom: 4,
+  },
+  completedTime: {
+    fontSize: 14,
+    color: '#666',
+    marginBottom: 4,
+  },
+  completedCount: {
+    fontSize: 14,
+    color: '#666',
+  },
+  motivationSection: {
+    backgroundColor: '#f0f8ff',
+    borderRadius: 12,
+    padding: 16,
+    marginTop: 16,
+    borderLeftWidth: 4,
+    borderLeftColor: '#4CAF50',
+  },
+  motivationTitle: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    color: '#4CAF50',
+    marginBottom: 8,
+  },
+  motivationText: {
+    fontSize: 14,
+    color: '#333',
+    lineHeight: 20,
+  },
+  partialProgressText: {
+    fontSize: 16,
+    color: '#ff9800',
+    fontWeight: '600',
+    marginBottom: 12,
+    textAlign: 'center',
+  },
+  progressBarContainer: {
+    marginBottom: 16,
+  },
+  progressBar: {
+    height: 8,
+    backgroundColor: '#e0e0e0',
+    borderRadius: 4,
+    marginBottom: 8,
+  },
+  progressFill: {
+    height: '100%',
+    backgroundColor: '#ff9800',
+    borderRadius: 4,
+  },
+  progressText: {
+    fontSize: 14,
+    fontWeight: 'bold',
+    color: '#ff9800',
+    textAlign: 'center',
+  },
+  continueButton: {
+    backgroundColor: '#ff9800',
+    paddingVertical: 16,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  continueButtonText: {
     color: 'white',
     fontSize: 18,
     fontWeight: 'bold',

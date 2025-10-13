@@ -1,13 +1,17 @@
 import React, { useState } from 'react';
 import { View } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import WorkoutPlan from '../components/WorkoutPlan';
 import WorkoutSession from '../components/WorkoutSession';
+import SlideInView from '../components/SlideInView';
+import { useTabTransition } from '../contexts/TabTransitionContext';
+import { getTabIndex } from '../utils/tabOrder';
 
 interface WorkoutDay {
   day_number: number;
-  day_name: string;
   workout_type: string;
   estimated_duration: number;
+  date?: string;
   exercises: any[];
   warm_up: string[];
   cool_down: string[];
@@ -18,10 +22,19 @@ export default function WorkoutsTab() {
   const [currentWorkout, setCurrentWorkout] = useState<WorkoutDay | null>(null);
   const [currentPlanId, setCurrentPlanId] = useState<string>('');
   const [showWorkoutSession, setShowWorkoutSession] = useState(false);
+  const [resumeFromPartial, setResumeFromPartial] = useState(false);
+  const { setCurrentIndex } = useTabTransition();
 
-  const handleStartWorkout = (workout: WorkoutDay, planId: string) => {
+  useFocusEffect(
+    React.useCallback(() => {
+      setCurrentIndex(getTabIndex('workouts'));
+    }, [])
+  );
+
+  const handleStartWorkout = (workout: WorkoutDay, planId: string, resumeFromPartial: boolean = false) => {
     setCurrentWorkout(workout);
     setCurrentPlanId(planId);
+    setResumeFromPartial(resumeFromPartial);
     setShowWorkoutSession(true);
   };
 
@@ -45,21 +58,26 @@ export default function WorkoutsTab() {
 
   if (showWorkoutSession && currentWorkout) {
     return (
-      <WorkoutSession
-        workout={currentWorkout}
-        planId={currentPlanId}
-        onComplete={handleCompleteWorkout}
-        onExit={handleExitWorkout}
-      />
+      <SlideInView>
+        <WorkoutSession
+          workout={currentWorkout}
+          planId={currentPlanId}
+          onComplete={handleCompleteWorkout}
+          onExit={handleExitWorkout}
+          resumeFromPartial={resumeFromPartial}
+        />
+      </SlideInView>
     );
   }
 
   return (
-    <View style={{ flex: 1 }}>
-      <WorkoutPlan 
-        onStartWorkout={handleStartWorkout} 
-        onSavePlan={handleSavePlan} 
-      />
-    </View>
+    <SlideInView>
+      <View style={{ flex: 1 }}>
+        <WorkoutPlan 
+          onStartWorkout={handleStartWorkout} 
+          onSavePlan={handleSavePlan} 
+        />
+      </View>
+    </SlideInView>
   );
 }

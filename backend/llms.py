@@ -6,20 +6,34 @@ load_dotenv()
 
 llama_70b = LLM(
     model="meta/llama-3.3-70b-instruct",
-    temperature=0.7,
+    temperature=0.3,
     api_key=os.getenv("NVIDIA_NIM_API_KEY"),
     base_url="https://integrate.api.nvidia.com/v1"
 )
 llama_scout = LLM(
     model="meta/llama-4-scout-17b-16e-instruct",
-    temperature=0.7,
+    temperature=0.3,
     api_key=os.getenv("NVIDIA_NIM_API_KEY"),
     base_url="https://integrate.api.nvidia.com/v1"
 )
 
 llama_maverick = LLM(
     model="meta/llama-4-maverick-17b-128e-instruct",
-    temperature=0.7,
+    temperature=0.3,
+    api_key=os.getenv("NVIDIA_NIM_API_KEY"),
+    base_url="https://integrate.api.nvidia.com/v1"
+)
+
+deepseekV3 = LLM(
+    model="deepseek-ai/deepseek-v3.1",
+    temperature=0.3,
+    api_key=os.getenv("NVIDIA_NIM_API_KEY"),
+    base_url="https://integrate.api.nvidia.com/v1"
+)
+
+deepseekR1 = LLM(
+    model="deepseek-ai/deepseek-r1-0528",
+    temperature=0.3,
     api_key=os.getenv("NVIDIA_NIM_API_KEY"),
     base_url="https://integrate.api.nvidia.com/v1"
 )

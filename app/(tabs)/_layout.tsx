@@ -1,8 +1,20 @@
 import { Tabs } from 'expo-router';
 import React from 'react';
 import { Platform, Text } from 'react-native';
+import { TabTransitionProvider, useTabTransition } from '../contexts/TabTransitionContext';
+import { getTabIndex } from '../utils/tabOrder';
 
 export default function TabLayout() {
+  return (
+    <TabTransitionProvider>
+      <TabsWithDirection />
+    </TabTransitionProvider>
+  );
+}
+
+function TabsWithDirection() {
+  const { setNextIndex } = useTabTransition();
+
   return (
     <Tabs
       screenOptions={{
@@ -16,12 +28,16 @@ export default function TabLayout() {
           },
           default: {},
         }),
-      }}>
+      }}
+    >
       <Tabs.Screen
         name="index"
         options={{
           title: 'Dashboard',
           tabBarIcon: ({ color }) => <TabBarIcon name="home" color={color} />,
+        }}
+        listeners={{
+          tabPress: () => setNextIndex(getTabIndex('index')),
         }}
       />
       <Tabs.Screen
@@ -30,6 +46,9 @@ export default function TabLayout() {
           title: 'Workouts',
           tabBarIcon: ({ color }) => <TabBarIcon name="fitness" color={color} />,
         }}
+        listeners={{
+          tabPress: () => setNextIndex(getTabIndex('workouts')),
+        }}
       />
       <Tabs.Screen
         name="progress"
@@ -37,12 +56,18 @@ export default function TabLayout() {
           title: 'Progress',
           tabBarIcon: ({ color }) => <TabBarIcon name="trending-up" color={color} />,
         }}
+        listeners={{
+          tabPress: () => setNextIndex(getTabIndex('progress')),
+        }}
       />
       <Tabs.Screen
         name="profile"
         options={{
           title: 'Profile',
           tabBarIcon: ({ color }) => <TabBarIcon name="person" color={color} />,
+        }}
+        listeners={{
+          tabPress: () => setNextIndex(getTabIndex('profile')),
         }}
       />
     </Tabs>

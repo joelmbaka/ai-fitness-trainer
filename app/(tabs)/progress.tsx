@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect } from '@react-navigation/native';
 import React, { useEffect, useState } from 'react';
 import {
     Dimensions,
@@ -6,7 +7,12 @@ import {
     StyleSheet,
     Text,
     View,
+    ImageBackground,
 } from 'react-native';
+import SlideInView from '../components/SlideInView';
+import { useTabTransition } from '../contexts/TabTransitionContext';
+import { getTabIndex } from '../utils/tabOrder';
+import { useAppSelector } from '../../store';
 
 const { width } = Dimensions.get('window');
 
@@ -21,10 +27,21 @@ interface ProgressData {
 export default function ProgressTab() {
   const [progressData, setProgressData] = useState<ProgressData | null>(null);
   const [workoutPlan, setWorkoutPlan] = useState<any>(null);
+  const { setCurrentIndex } = useTabTransition();
+  const userNameRaw = useAppSelector((state) => state.userOnboarding.userName);
+  const userName = (userNameRaw || '').trim();
 
   useEffect(() => {
     loadProgressData();
   }, []);
+
+  // Refresh when tab regains focus
+  useFocusEffect(
+    React.useCallback(() => {
+      loadProgressData();
+      setCurrentIndex(getTabIndex('progress'));
+    }, [])
+  );
 
   const loadProgressData = async () => {
     try {
@@ -47,34 +64,63 @@ export default function ProgressTab() {
 
   const getProgressPercentage = (): number => {
     if (!progressData) return 0;
-    return (progressData.completedWorkouts / progressData.totalWorkouts) * 100;
+    const derivedTotal = progressData.totalWorkouts || (workoutPlan?.weeks
+      ? workoutPlan.weeks.reduce((total: number, week: any) =>
+          total + (week.workout_days?.filter((d: any) => (d.exercises?.length || 0) > 0).length || 0)
+        , 0)
+      : 0);
+    if (!derivedTotal || derivedTotal <= 0) return 0;
+    const completed = progressData.completedWorkouts || 0;
+    return (completed / derivedTotal) * 100;
   };
 
   const getDaysActive = (): number => {
     if (!progressData) return 0;
     const startDate = new Date(progressData.startDate);
+    if (isNaN(startDate.getTime())) return 0;
     const today = new Date();
-    return Math.floor((today.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24));
+    const diffDays = Math.floor((today.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24));
+    // Inclusive of start day; clamp to at least 1 when progress exists
+    return Math.max(1, diffDays + 1);
+  };
+
+  const getTotalWorkouts = (): number => {
+    if (!progressData) return 0;
+    return progressData.totalWorkouts || (workoutPlan?.weeks
+      ? workoutPlan.weeks.reduce((total: number, week: any) =>
+          total + (week.workout_days?.filter((d: any) => (d.exercises?.length || 0) > 0).length || 0)
+        , 0)
+      : 0);
   };
 
   if (!progressData || !workoutPlan) {
     return (
-      <View style={styles.container}>
-        <View style={styles.emptyState}>
-          <Text style={styles.emptyTitle}>📊 No Progress Data</Text>
-          <Text style={styles.emptyText}>Complete your first workout to start tracking progress!</Text>
+      <SlideInView>
+        <View style={styles.container}>
+          <View style={styles.emptyState}>
+            <Text style={styles.emptyTitle}>📊 No Progress Data</Text>
+            <Text style={styles.emptyText}>Complete your first workout to start tracking progress!</Text>
+          </View>
         </View>
-      </View>
+      </SlideInView>
     );
   }
 
   return (
-    <ScrollView style={styles.container}>
+    <SlideInView>
+      <ScrollView style={styles.container}>
       {/* Header */}
-      <View style={styles.header}>
+      <ImageBackground
+        source={require('../../assets/images/header-bg.png')}
+        resizeMode="cover"
+        style={styles.header}
+      >
+        <View style={styles.headerOverlay} />
         <Text style={styles.headerTitle}>Your Progress</Text>
-        <Text style={styles.headerSubtitle}>Keep crushing your goals! 🎯</Text>
-      </View>
+        <Text style={styles.headerSubtitle}>
+          {userName ? `Keep crushing your goals, ${userName}! 🎯` : 'Keep crushing your goals! 🎯'}
+        </Text>
+      </ImageBackground>
 
       {/* Overall Progress */}
       <View style={styles.progressCard}>
@@ -90,7 +136,7 @@ export default function ProgressTab() {
           </Text>
         </View>
         <Text style={styles.progressDetail}>
-          {progressData.completedWorkouts} of {progressData.totalWorkouts} workouts completed
+          {progressData.completedWorkouts} of {getTotalWorkouts()} workouts completed
         </Text>
       </View>
 
@@ -143,7 +189,8 @@ export default function ProgressTab() {
           }
         </Text>
       </View>
-    </ScrollView>
+      </ScrollView>
+    </SlideInView>
   );
 }
 
@@ -155,7 +202,10 @@ const styles = StyleSheet.create({
   header: {
     padding: 20,
     paddingTop: 60,
-    backgroundColor: '#4CAF50',
+  },
+  headerOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.35)',
   },
   headerTitle: {
     fontSize: 28,

@@ -1,17 +1,39 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect } from '@react-navigation/native';
+import { router } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Dimensions,
+  ImageBackground,
+  Linking,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
-  View
+  View,
 } from 'react-native';
-import { useAppSelector } from '../../store';
+import { spendCoins, useAppDispatch, useAppSelector } from '../../store';
+import { generateDayName } from '../utils/dateUtils';
+import EditProfileModal from './modals/EditProfileModal';
 
 const { width } = Dimensions.get('window');
+
+// Convert YYYY-MM-DD to consistent storage key (local toDateString)
+const toLocalDateKey = (dateStr?: string): string | null => {
+  if (!dateStr) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (m) {
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    const dt = new Date(y, mo - 1, d);
+    return isNaN(dt.getTime()) ? null : dt.toDateString();
+  }
+  const dt = new Date(dateStr);
+  return isNaN(dt.getTime()) ? null : dt.toDateString();
+};
 
 interface Exercise {
   name: string;
@@ -27,9 +49,9 @@ interface Exercise {
 
 interface WorkoutDay {
   day_number: number;
-  day_name: string;
   workout_type: string;
   estimated_duration: number;
+  date?: string; // YYYY-MM-DD
   exercises: Exercise[];
   warm_up: string[];
   cool_down: string[];
@@ -58,7 +80,7 @@ interface WorkoutPlan {
 }
 
 interface WorkoutPlanProps {
-  onStartWorkout?: (workout: WorkoutDay, planId: string) => void;
+  onStartWorkout?: (workout: WorkoutDay, planId: string, resumeFromPartial?: boolean) => void;
   onSavePlan?: () => void;
 }
 
@@ -68,8 +90,92 @@ const WorkoutPlan: React.FC<WorkoutPlanProps> = ({ onStartWorkout, onSavePlan })
   const [selectedWeek, setSelectedWeek] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [todayCompleted, setTodayCompleted] = useState<boolean>(false);
+  const [partialProgress, setPartialProgress] = useState<any>(null);
+  const [completedDates, setCompletedDates] = useState<Set<string>>(new Set());
+  const [checkedItems, setCheckedItems] = useState<boolean[]>([]);
+  const [currentStep, setCurrentStep] = useState(0);
+  const [showEditModal, setShowEditModal] = useState(false);
+  const generationIntervalRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
 
   const userPreferences = useAppSelector((state) => state.userOnboarding);
+  const coinBalance = useAppSelector((state) => state.coins.balance);
+  const dispatch = useAppDispatch();
+  const PLAN_COST = 50;
+
+  // AI Generation checklist items
+  const generationSteps = [
+    "🧠 Analyzing your fitness goals and preferences",
+    "🏋️ Selecting optimal exercises for your equipment",
+    "📅 Structuring your personalized training schedule",
+    "💡 Adding form cues and recovery recommendations",
+    "✨ Finalizing your personalized workout plan"
+  ];
+
+  // Progress checklist timer effect
+  React.useEffect(() => {
+    // When generation stops, ensure interval cleared
+    if (!isGenerating) {
+      if (generationIntervalRef.current) {
+        clearInterval(generationIntervalRef.current);
+        generationIntervalRef.current = null;
+      }
+      return;
+    }
+
+    // Start/restart checklist
+    setCheckedItems(new Array(generationSteps.length).fill(false));
+    setCurrentStep(0);
+
+    if (generationIntervalRef.current) {
+      clearInterval(generationIntervalRef.current);
+    }
+
+    const id = setInterval(() => {
+      setCurrentStep((prev) => {
+        const nextStep = prev + 1;
+        if (nextStep < generationSteps.length - 1) { // Don't check the last item yet
+          setCheckedItems(current => {
+            const newChecked = [...current];
+            newChecked[prev] = true;
+            return newChecked;
+          });
+          return nextStep;
+        } else {
+          // Check second-to-last item and move to final item
+          if (prev < generationSteps.length - 1) {
+            setCheckedItems(current => {
+              const newChecked = [...current];
+              newChecked[prev] = true;
+              return newChecked;
+            });
+          }
+          if (generationIntervalRef.current) {
+            clearInterval(generationIntervalRef.current);
+            generationIntervalRef.current = null;
+          }
+          // Set current step to last item (will show spinner until AI completes)
+          return generationSteps.length - 1;
+        }
+      });
+    }, 5000); // 5 seconds per step
+
+    generationIntervalRef.current = id;
+
+    return () => {
+      if (generationIntervalRef.current) {
+        clearInterval(generationIntervalRef.current);
+        generationIntervalRef.current = null;
+      }
+    };
+  }, [isGenerating]);
+
+  // Load workout completion status when tab is focused
+  useFocusEffect(
+    React.useCallback(() => {
+      loadWorkoutStatus();
+    }, [])
+  );
 
   useEffect(() => {
     const loadExistingPlan = async () => {
@@ -84,17 +190,45 @@ const WorkoutPlan: React.FC<WorkoutPlanProps> = ({ onStartWorkout, onSavePlan })
       } catch (error) {
         console.log('❌ Failed to load stored plan:', error);
       }
-      
-      // Only generate new plan if none exists in storage
-      if (!workoutPlan && !isGenerating) {
-        generateWorkoutPlan();
-      }
+      // Do NOT auto-generate to respect coin gating. Show empty state with CTA.
+      setIsLoading(false);
     };
     
     loadExistingPlan();
   }, []);
 
-  const generateWorkoutPlan = async () => {
+  const loadWorkoutStatus = async () => {
+    try {
+      const today = new Date().toDateString();
+      const [completedToday, partialToday] = await Promise.all([
+        AsyncStorage.getItem('completedWorkouts'),
+        AsyncStorage.getItem('partialWorkouts')
+      ]);
+
+      // Check if today's workout is completed
+      if (completedToday) {
+        const completed = JSON.parse(completedToday);
+        setTodayCompleted(!!completed[today]);
+        // Build a lookup set for all completed dates
+        try {
+          const keys = Object.keys(completed || {});
+          setCompletedDates(new Set(keys));
+        } catch (_) {
+          setCompletedDates(new Set());
+        }
+      }
+
+      // Check for partial progress
+      if (partialToday) {
+        const partial = JSON.parse(partialToday);
+        setPartialProgress(partial[today] || null);
+      }
+    } catch (error) {
+      console.error('Failed to load workout status:', error);
+    }
+  };
+
+  const generateWorkoutPlan = async (chargeCoinsOnSuccess: boolean = false) => {
     if (isGenerating) {
       console.log('🚫 Already generating workout plan, skipping...');
       return;
@@ -104,8 +238,15 @@ const WorkoutPlan: React.FC<WorkoutPlanProps> = ({ onStartWorkout, onSavePlan })
       setIsGenerating(true);
       setIsLoading(true);
       setError(null);
+      // Reset checklist so the effect restarts cleanly
+      setCheckedItems([]);
+      setCurrentStep(0);
 
       // Prepare the API request payload
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const localDateStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`; // YYYY-MM-DD in local time
       const requestPayload = {
         user_preferences: {
           primary_objective: userPreferences.primaryObjective || 'general_health',
@@ -123,79 +264,46 @@ const WorkoutPlan: React.FC<WorkoutPlanProps> = ({ onStartWorkout, onSavePlan })
           chronic_conditions: userPreferences.chronicConditions || [],
           movement_limitations: userPreferences.movementLimitations || [],
         },
-        start_date: new Date().toISOString().split('T')[0]
+        start_date: localDateStr,
+        client_timezone: tz,
+        client_local_date: localDateStr,
       };
 
       console.log('🚀 Calling AI to generate workout plan...', requestPayload);
 
       try {
-        // Call the backend API with automatic URL fallback
-        const apiUrls = [
-          'http://192.168.100.11:8000',   // Working IP
-        ];
+        // Call the backend API using env-configured base URL with fallback
+        const baseUrl = 'http://192.168.100.11:8081';
 
-        let response;
-        let lastError;
+        // Create fetch with timeout
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => {
+          console.log(`⏰ Request timeout after 3 minutes for: ${baseUrl}`);
+          controller.abort();
+        }, 180000); // 3 minutes = 180 seconds
+        
+        console.log(`📤 Sending workout plan request to: ${baseUrl}`);
+        const response = await fetch(`${baseUrl}/generate-workout-plan`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+          },
+          body: JSON.stringify(requestPayload),
+          signal: controller.signal,
+        });
+        
+        clearTimeout(timeoutId);
+        console.log(`📥 Received response: ${response.status} ${response.statusText}`);
 
-        // Try each URL until one works
-        for (const baseUrl of apiUrls) {
-          try {
-            console.log(`🔄 Trying API URL: ${baseUrl}`);
-            
-            // First, test basic connectivity with a simple GET
-            try {
-              console.log(`🔍 Testing basic connectivity to: ${baseUrl}`);
-              const testResponse = await fetch(`${baseUrl}/`, {
-                method: 'GET',
-                headers: { 'Content-Type': 'application/json' },
-              });
-              console.log(`🔍 Basic connectivity test: ${testResponse.status} ${testResponse.statusText}`);
-            } catch (testError) {
-              console.log(`🔍 Basic connectivity failed:`, testError);
-            }
-            
-            // Create fetch with timeout
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => {
-              console.log(`⏰ Request timeout after 3 minutes for: ${baseUrl}`);
-              controller.abort();
-            }, 180000); // 3 minutes = 180 seconds
-            
-            console.log(`📤 Sending workout plan request to: ${baseUrl}`);
-            response = await fetch(`${baseUrl}/generate-workout-plan`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Accept': 'application/json',
-              },
-              body: JSON.stringify(requestPayload),
-              signal: controller.signal,
-            });
-            
-            clearTimeout(timeoutId);
-            console.log(`📥 Received response: ${response.status} ${response.statusText}`);
-
-            if (response.ok) {
-              console.log(`✅ Successfully connected to: ${baseUrl}`);
-              break; // Success! Use this URL
-            } else {
-              console.log(`❌ HTTP error ${response.status} from: ${baseUrl}`);
-              const errorText = await response.text();
-              console.log(`❌ Error response body:`, errorText);
-              lastError = new Error(`HTTP ${response.status} from ${baseUrl}: ${errorText}`);
-            }
-          } catch (urlError) {
-            const error = urlError instanceof Error ? urlError : new Error(String(urlError));
-            console.log(`❌ Network error with ${baseUrl}:`, error.message);
-            console.log(`❌ Full error:`, error);
-            lastError = error;
-            continue; // Try next URL
-          }
+        if (!response.ok) {
+          console.log(`❌ HTTP error ${response.status} from: ${baseUrl}`);
+          const errorText = await response.text();
+          console.log(`❌ Error response body:`, errorText);
+          throw new Error(`HTTP ${response.status} from ${baseUrl}: ${errorText}`);
         }
 
-        if (!response || !response.ok) {
-          throw lastError || new Error('All API URLs failed');
-        }
+        console.log(`✅ Successfully connected to: ${baseUrl}`);
 
         console.log('📦 Parsing response JSON...');
         const data = await response.json();
@@ -211,107 +319,72 @@ const WorkoutPlan: React.FC<WorkoutPlanProps> = ({ onStartWorkout, onSavePlan })
           throw new Error('No workout_plan in API response');
         }
 
-        // Use the AI-generated plan
+        // If required, deduct coins only now (after success) BEFORE applying plan
+        if (chargeCoinsOnSuccess) {
+          if (coinBalance < PLAN_COST) {
+            console.log('❌ Insufficient coins at success step');
+            setError('INSUFFICIENT_COINS');
+            Alert.alert(
+              'Insufficient Coins',
+              'You do not have enough coins to complete this purchase.',
+              [
+                { text: 'Cancel', style: 'cancel' },
+                { text: 'Refill coins', onPress: () => Linking.openURL('#') },
+              ]
+            );
+            return; // bail; do not set plan or persist
+          }
+          dispatch(spendCoins(PLAN_COST));
+        }
+
+        // Use the AI-generated plan (after successful coin deduction if required)
         console.log('🎯 Setting workout plan from AI...');
         setWorkoutPlan(data.workout_plan);
         setError(null); // Clear any previous errors
         console.log('✅ AI-generated plan loaded successfully!');
+        
+        // Mark final checklist item as completed
+        setCheckedItems((current) => {
+          const arr = current && current.length ? [...current] : new Array(generationSteps.length).fill(false);
+          arr[generationSteps.length - 1] = true;
+          return arr;
+        });
+        // Stop checklist timer now that we've completed
+        if (generationIntervalRef.current) {
+          clearInterval(generationIntervalRef.current);
+          generationIntervalRef.current = null;
+        }
+
+        // Clear existing stored plan/progress, then save new plan
+        await clearStoredPlanData();
+        console.log('💾 Auto-saving plan to storage for Dashboard sync...');
+        await AsyncStorage.setItem('currentWorkoutPlan', JSON.stringify(data.workout_plan));
+        
+        // Redirect to Dashboard to show the new plan
+        console.log('🏠 Redirecting to Dashboard...');
+        setTimeout(() => {
+          router.push('/(tabs)');
+        }, 1000); // Brief delay to let user see completion
 
       } catch (apiError) {
-        console.warn('⚠️ API call failed, using fallback data:', apiError);
-        
-        // Fallback to mock data if API fails
-        const mockPlan: WorkoutPlan = {
-          plan_id: "plan_001",
-          user_goal: userPreferences.primaryObjective || "General Health",
-          plan_duration_weeks: 4,
-          start_date: new Date().toISOString().split('T')[0],
-          difficulty_level: userPreferences.trainingAge || "beginner",
-          equipment_required: userPreferences.equipmentList.length > 0 ? userPreferences.equipmentList : ["none"],
-          weeks: [
-            {
-              week_number: 1,
-              focus: "Foundation Building",
-              workout_days: [
-                {
-                  day_number: 1,
-                  day_name: "Full Body Strength",
-                  workout_type: "strength",
-                  estimated_duration: 35,
-                  exercises: [
-                    {
-                      name: "Push-ups",
-                      sets: 3,
-                      reps: "8-12",
-                      rest_seconds: 60,
-                      instructions: "Keep core tight, maintain straight line from head to heels",
-                      equipment: ["none"],
-                      muscle_groups: ["chest", "shoulders", "triceps"],
-                      difficulty: userPreferences.trainingAge || "beginner"
-                    },
-                    {
-                      name: "Bodyweight Squats",
-                      sets: 3,
-                      reps: "12-15",
-                      rest_seconds: 60,
-                      instructions: "Descend until thighs are parallel to floor, keep chest up",
-                      equipment: ["none"],
-                      muscle_groups: ["quadriceps", "glutes", "hamstrings"],
-                      difficulty: userPreferences.trainingAge || "beginner"
-                    },
-                    {
-                      name: "Plank",
-                      sets: 3,
-                      reps: "30-45s",
-                      rest_seconds: 45,
-                      instructions: "Maintain straight line from head to heels, engage core",
-                      equipment: ["none"],
-                      muscle_groups: ["core", "shoulders"],
-                      difficulty: userPreferences.trainingAge || "beginner"
-                    }
-                  ],
-                  warm_up: ["5 minutes light cardio", "Dynamic stretching", "Arm circles"],
-                  cool_down: ["5 minutes static stretching", "Deep breathing exercises"],
-                  notes: `Tailored for ${userPreferences.primaryObjective || "general fitness"}`
-                },
-                {
-                  day_number: 2,
-                  day_name: "Active Recovery",
-                  workout_type: "recovery",
-                  estimated_duration: 20,
-                  exercises: [],
-                  warm_up: ["Light walking"],
-                  cool_down: ["Full body stretching"],
-                  notes: "Focus on mobility and light movement"
-                }
-              ],
-              weekly_notes: "Focus on learning proper form and establishing routine"
-            }
-          ],
-          progression_notes: "Increase repetitions by 2-3 each week, add new exercises in week 3",
-          nutrition_tips: [
-            "Stay hydrated throughout the day",
-            "Eat protein within 30 minutes post-workout",
-            "Include vegetables with every meal"
-          ],
-          recovery_tips: [
-            "Aim for 7-9 hours of sleep nightly",
-            "Listen to your body and rest when needed",
-            "Consider light stretching on rest days"
-          ],
-          estimated_results: "Improved strength, endurance, and confidence within 4 weeks"
-        };
-
-        setWorkoutPlan(mockPlan);
-        setError('Using offline workout plan. Connect to internet for AI-generated plans.');
+        console.error('❌ API call failed:', apiError);
+        setError('Failed to generate AI workout plan. Please check your connection and try again.');
       }
 
     } catch (err) {
       setError('Failed to generate workout plan. Please try again.');
       console.error('Error generating workout plan:', err);
     } finally {
+      // Stop any running checklist interval
+      if (generationIntervalRef.current) {
+        clearInterval(generationIntervalRef.current);
+        generationIntervalRef.current = null;
+      }
       setIsLoading(false);
       setIsGenerating(false);
+      // Ensure checklist can restart next time
+      setCurrentStep(0);
+      setCheckedItems([]);
     }
   };
 
@@ -369,15 +442,16 @@ const WorkoutPlan: React.FC<WorkoutPlanProps> = ({ onStartWorkout, onSavePlan })
     }
   };
 
-  const handleStartWorkout = async () => {
+  const handleStartWorkout = async (resumeFromPartial: boolean = false) => {
     const success = await savePlanToStorage();
     if (success) {
       // Get today's workout (Week 1, Day 1)
       const todaysWorkout = workoutPlan?.weeks[0]?.workout_days?.find(day => day.exercises.length > 0);
       if (todaysWorkout && workoutPlan) {
-        console.log('🚀 Starting workout session:', todaysWorkout.day_name);
+        const dayName = generateDayName(todaysWorkout.date, todaysWorkout.workout_type, todaysWorkout.day_number);
+        console.log('🚀 Starting workout session:', dayName);
         if (onStartWorkout) {
-          onStartWorkout(todaysWorkout, workoutPlan.plan_id);
+          onStartWorkout(todaysWorkout, workoutPlan.plan_id, resumeFromPartial);
         } else {
           alert('🚀 Starting Workout!\n\nWorkout session will begin now...');
         }
@@ -398,13 +472,139 @@ const WorkoutPlan: React.FC<WorkoutPlanProps> = ({ onStartWorkout, onSavePlan })
     return `${seconds}s`;
   };
 
+  // New flow: clear plan, edit preferences, spend coins, generate new plan
+  const clearStoredPlanData = async () => {
+    try {
+      await Promise.all([
+        AsyncStorage.removeItem('currentWorkoutPlan'),
+        AsyncStorage.removeItem('planMetadata'),
+        AsyncStorage.removeItem('workoutProgress'),
+        AsyncStorage.removeItem('completedWorkouts'),
+        AsyncStorage.removeItem('partialWorkouts'),
+      ]);
+      // Note: Do not reset in-memory state here; we only clear persisted data.
+    } catch (e) {
+      console.error('Failed to clear existing plan:', e);
+    }
+  };
+
+  const handleGenerateNewPlanPress = () => {
+    // If no plan exists yet, skip the replace confirmation and go straight to edit -> free generation
+    if (!workoutPlan) {
+      setShowEditModal(true);
+      return;
+    }
+    Alert.alert(
+      'Generate New Plan',
+      'Are you sure you want to replace your current plan?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Continue',
+          onPress: () => {
+            setShowEditModal(true);
+          },
+        },
+      ]
+    );
+  };
+
+  const handleEditModalClose = () => {
+    // Closed without saving; do nothing further.
+    setShowEditModal(false);
+  };
+
+  const confirmSpendAndGenerate = () => {
+    Alert.alert(
+      'Spend Coins',
+      `Generate a new plan for ${PLAN_COST} coins? You have ${coinBalance} coins.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Confirm',
+          onPress: () => {
+            if (coinBalance < PLAN_COST) {
+              setError('INSUFFICIENT_COINS');
+              Alert.alert(
+                'Insufficient Coins',
+                'You do not have enough coins to generate a new plan.',
+                [
+                  { text: 'Cancel', style: 'cancel' },
+                  { text: 'Refill coins', onPress: () => Linking.openURL('#') },
+                ]
+              );
+              return;
+            }
+            generateWorkoutPlan(true); // Deduct coins only on success
+          },
+        },
+      ]
+    );
+  };
+
+  const handleEditModalSaved = () => {
+    setShowEditModal(false);
+    if (workoutPlan) {
+      // Replacing an existing plan -> coin-gated: check coins immediately
+      if (coinBalance < PLAN_COST) {
+        setError('INSUFFICIENT_COINS');
+        Alert.alert(
+          'Insufficient Coins',
+          'You do not have enough coins to generate a new plan.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Refill now', onPress: () => Linking.openURL('#') },
+          ]
+        );
+        return;
+      }
+      // Enough coins -> start generation and charge on success
+      generateWorkoutPlan(true);
+    } else {
+      // First plan is free -> generate without charging coins
+      generateWorkoutPlan(false);
+    }
+  };
+
   if (isLoading) {
     return (
-      <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color="#4a90e2" />
-        <Text style={styles.loadingText}>🤖 AI is creating your personalized workout plan...</Text>
-        <Text style={styles.loadingSubtext}>Analyzing your preferences, goals, and constraints</Text>
-      </View>
+      <ScrollView style={styles.loadingContainer} contentContainerStyle={styles.loadingContent}>
+        <View style={styles.loadingHeader}>
+          <Text style={styles.loadingTitle}>🤖 AI Fitness Crew at Work</Text>
+          <Text style={styles.loadingSubtext}>Our expert is crafting your perfect workout plan</Text>
+        </View>
+        
+        <View style={styles.checklistContainer}>
+          {generationSteps.map((step, index) => (
+            <View key={index} style={styles.checklistItem}>
+              <View style={[
+                styles.checkbox,
+                checkedItems[index] && styles.checkboxChecked,
+                index === currentStep && !checkedItems[index] && styles.checkboxActive
+              ]}>
+                {checkedItems[index] && (
+                  <Text style={styles.checkmark}>✓</Text>
+                )}
+                {index === currentStep && !checkedItems[index] && (
+                  <ActivityIndicator size="small" color="#4a90e2" />
+                )}
+              </View>
+              <Text style={[
+                styles.checklistText,
+                checkedItems[index] && styles.checklistTextCompleted,
+                index === currentStep && styles.checklistTextActive
+              ]}>
+                {step}
+              </Text>
+            </View>
+          ))}
+        </View>
+        
+        <View style={styles.loadingFooter}>
+          <Text style={styles.footerText}>This might take a minute</Text>
+          <Text style={styles.footerSubtext}>Please keep the app open while we work</Text>
+        </View>
+      </ScrollView>
     );
   }
 
@@ -412,23 +612,40 @@ const WorkoutPlan: React.FC<WorkoutPlanProps> = ({ onStartWorkout, onSavePlan })
     return (
       <View style={styles.errorContainer}>
         <Text style={styles.errorTitle}>Oops! Something went wrong</Text>
-        <Text style={styles.errorText}>{error || 'Unable to load workout plan'}</Text>
-        <TouchableOpacity style={styles.retryButton} onPress={generateWorkoutPlan}>
-          <Text style={styles.retryButtonText}>🔄 Try Again</Text>
-        </TouchableOpacity>
+        <Text style={styles.errorText}>
+          {error === 'INSUFFICIENT_COINS' ? 'You do not have enough coins to generate a new plan.' : (error || 'Unable to load workout plan')}
+        </Text>
+        {error === 'INSUFFICIENT_COINS' ? (
+          <>
+            <TouchableOpacity style={styles.retryButton} onPress={() => Linking.openURL('#')}>
+              <Text style={styles.retryButtonText}>💰 Refill Coins</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.retryButton} onPress={confirmSpendAndGenerate}>
+              <Text style={styles.retryButtonText}>🔄 Try Again</Text>
+            </TouchableOpacity>
+          </>
+        ) : (
+          <TouchableOpacity style={styles.retryButton} onPress={confirmSpendAndGenerate}>
+            <Text style={styles.retryButtonText}>🔄 Try Again</Text>
+          </TouchableOpacity>
+        )}
       </View>
     );
   }
 
   if (!workoutPlan) {
     return (
-      <View style={styles.errorContainer}>
-        <Text style={styles.errorTitle}>No workout plan available</Text>
-        <Text style={styles.errorText}>Please complete the onboarding process first</Text>
-        <TouchableOpacity style={styles.retryButton} onPress={generateWorkoutPlan}>
-          <Text style={styles.retryButtonText}>🎯 Generate Plan</Text>
-        </TouchableOpacity>
-      </View>
+      <>
+        <View style={styles.errorContainer}>
+          <Text style={styles.errorTitle}>No workout plan available</Text>
+          <Text style={styles.errorText}>Please complete the onboarding process first</Text>
+          <TouchableOpacity style={styles.retryButton} onPress={handleGenerateNewPlanPress}>
+            <Text style={styles.retryButtonText}>🎯 Generate New Plan</Text>
+          </TouchableOpacity>
+        </View>
+        {/* Edit modal should be available even when no plan exists */}
+        <EditProfileModal visible={showEditModal} onClose={handleEditModalClose} onSaved={handleEditModalSaved} />
+      </>
     );
   }
 
@@ -437,7 +654,12 @@ const WorkoutPlan: React.FC<WorkoutPlanProps> = ({ onStartWorkout, onSavePlan })
   return (
     <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
       {/* Header */}
-      <View style={styles.header}>
+      <ImageBackground
+        source={require('../../assets/images/header-bg.png')}
+        resizeMode="cover"
+        style={styles.header}
+      >
+        <View style={styles.headerOverlay} />
         <Text style={styles.headerTitle}>Your Fitness Plan</Text>
         <Text style={styles.headerSubtitle}>{workoutPlan.user_goal} • {workoutPlan.difficulty_level}</Text>
         
@@ -455,14 +677,14 @@ const WorkoutPlan: React.FC<WorkoutPlanProps> = ({ onStartWorkout, onSavePlan })
           </View>
           <View style={styles.infoItem}>
             <Text style={styles.infoLabel}>Start Date</Text>
-            <Text style={styles.infoValue}>{new Date(workoutPlan.start_date).toLocaleDateString()}</Text>
+            <Text style={styles.infoValue}>{workoutPlan.start_date}</Text>
           </View>
           <View style={styles.infoItem}>
             <Text style={styles.infoLabel}>Source</Text>
             <Text style={styles.infoValue}>{error ? '📱 Offline' : '🤖 AI'}</Text>
           </View>
         </View>
-      </View>
+      </ImageBackground>
 
       {/* Week Selector */}
       <View style={styles.weekSelector}>
@@ -502,9 +724,13 @@ const WorkoutPlan: React.FC<WorkoutPlanProps> = ({ onStartWorkout, onSavePlan })
           )}
 
           {/* Workout Days */}
-          {currentWeek.workout_days.map((day) => (
-            <WorkoutDayCard key={day.day_number} day={day} />
-          ))}
+          {currentWeek.workout_days.map((day) => {
+            const key = toLocalDateKey(day.date);
+            const isCompleted = key ? completedDates.has(key) : false;
+            return (
+              <WorkoutDayCard key={day.day_number} day={day} isCompleted={isCompleted} />
+            );
+          })}
         </View>
       )}
 
@@ -522,23 +748,34 @@ const WorkoutPlan: React.FC<WorkoutPlanProps> = ({ onStartWorkout, onSavePlan })
 
       {/* Action Buttons */}
       <View style={styles.actionButtons}>
-        <TouchableOpacity style={styles.savePlanButton} onPress={handleSavePlan}>
-          <Text style={styles.savePlanButtonText}>💾 Save Plan</Text>
+        <TouchableOpacity style={styles.savePlanButtonFullWidth} onPress={handleGenerateNewPlanPress}>
+          <Text style={styles.savePlanButtonText}>✨ Generate New Plan</Text>
         </TouchableOpacity>
         
-        <TouchableOpacity style={styles.startWorkoutButton} onPress={handleStartWorkout}>
-          <Text style={styles.startWorkoutButtonText}>🚀 Start Workout</Text>
-        </TouchableOpacity>
+        {!todayCompleted && (
+          partialProgress ? (
+            <TouchableOpacity style={[styles.startWorkoutButton, styles.continueButton]} onPress={() => handleStartWorkout(true)}>
+              <Text style={styles.startWorkoutButtonText}>▶️ Continue Workout</Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity style={styles.startWorkoutButton} onPress={() => handleStartWorkout(false)}>
+              <Text style={styles.startWorkoutButtonText}>🚀 Start Workout</Text>
+            </TouchableOpacity>
+          )
+        )}
       </View>
+      {/* Edit preferences modal used before generating a new plan */}
+      <EditProfileModal visible={showEditModal} onClose={handleEditModalClose} onSaved={handleEditModalSaved} />
     </ScrollView>
   );
 };
 
 interface WorkoutDayCardProps {
   day: WorkoutDay;
+  isCompleted?: boolean;
 }
 
-const WorkoutDayCard: React.FC<WorkoutDayCardProps> = ({ day }) => {
+const WorkoutDayCard: React.FC<WorkoutDayCardProps> = ({ day, isCompleted }) => {
   const [isExpanded, setIsExpanded] = useState(false);
 
   return (
@@ -552,11 +789,17 @@ const WorkoutDayCard: React.FC<WorkoutDayCardProps> = ({ day }) => {
             <Text style={styles.dayNumber}>Day {day.day_number}</Text>
           </View>
           <View style={styles.dayInfo}>
-            <Text style={styles.dayName}>{day.day_name}</Text>
+            <Text style={styles.dayName}>{generateDayName(day.date, day.workout_type, day.day_number)}</Text>
             <Text style={styles.dayDetails}>
               {day.workout_type} • {day.estimated_duration} min • {day.exercises.length} exercises
+              {day.date ? ` • ${day.date}` : ''}
             </Text>
           </View>
+          {isCompleted && (
+            <View style={styles.completedBadge}>
+              <Text style={styles.completedBadgeText}>✅ Completed</Text>
+            </View>
+          )}
           <Text style={[styles.expandIcon, isExpanded && styles.expandIconRotated]}>▼</Text>
         </View>
       </TouchableOpacity>
@@ -650,10 +893,27 @@ const styles = StyleSheet.create({
   },
   loadingContainer: {
     flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
     backgroundColor: '#f8f9fa',
-    padding: 20,
+  },
+  loadingContent: {
+    paddingHorizontal: 20,
+    paddingVertical: 24,
+    flexGrow: 1,
+    justifyContent: 'center',
+  },
+  loadingHeader: {
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  loadingSpinner: {
+    marginBottom: 20,
+  },
+  loadingTitle: {
+    fontSize: 24,
+    fontWeight: 'bold',
+    color: '#333',
+    marginBottom: 8,
+    textAlign: 'center',
   },
   loadingText: {
     fontSize: 18,
@@ -663,9 +923,81 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   loadingSubtext: {
-    fontSize: 14,
+    fontSize: 16,
     color: '#666',
+    textAlign: 'center',
+    lineHeight: 24,
+  },
+  checklistContainer: {
+    backgroundColor: 'white',
+    borderRadius: 16,
+    padding: 24,
+    marginBottom: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  checklistItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 16,
+    paddingVertical: 4,
+  },
+  checkbox: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 2,
+    borderColor: '#e1e4e8',
+    marginRight: 16,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: 'white',
+  },
+  checkboxChecked: {
+    backgroundColor: '#28a745',
+    borderColor: '#28a745',
+  },
+  checkboxActive: {
+    borderColor: '#4a90e2',
+    backgroundColor: '#f0f8ff',
+  },
+  checkmark: {
+    color: 'white',
+    fontSize: 14,
+    fontWeight: 'bold',
+  },
+  checklistText: {
+    flex: 1,
+    fontSize: 16,
+    color: '#666',
+    lineHeight: 22,
+  },
+  checklistTextCompleted: {
+    color: '#28a745',
+    fontWeight: '500',
+  },
+  checklistTextActive: {
+    color: '#4a90e2',
+    fontWeight: '600',
+  },
+  loadingFooter: {
+    alignItems: 'center',
     marginTop: 8,
+    paddingBottom: 20,
+  },
+  footerText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#4a90e2',
+    marginBottom: 4,
+    textAlign: 'center',
+  },
+  footerSubtext: {
+    fontSize: 14,
+    color: '#999',
     textAlign: 'center',
   },
   errorContainer: {
@@ -700,9 +1032,12 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   header: {
-    backgroundColor: '#4a90e2',
     padding: 20,
     paddingTop: 40,
+  },
+  headerOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.35)',
   },
   headerTitle: {
     fontSize: 28,
@@ -844,6 +1179,18 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#666',
   },
+  completedBadge: {
+    backgroundColor: '#e6f4ea',
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    marginRight: 8,
+  },
+  completedBadgeText: {
+    color: '#28a745',
+    fontSize: 12,
+    fontWeight: '600',
+  },
   expandIcon: {
     fontSize: 16,
     color: '#666',
@@ -977,26 +1324,41 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   actionButtons: {
-    flexDirection: 'row',
-    margin: 20,
+    flexDirection: 'column',
+    marginTop: 20,
+    marginBottom: 20,
+    marginHorizontal: 0,
     gap: 12,
   },
   savePlanButton: {
     flex: 1,
-    backgroundColor: '#6c757d',
+    backgroundColor: '#4CAF50',
     paddingVertical: 18,
     borderRadius: 12,
     alignItems: 'center',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 3,
-    elevation: 3,
+    shadowOpacity: 0.15,
+    shadowRadius: 4,
+    elevation: 4,
+  },
+  savePlanButtonFullWidth: {
+    backgroundColor: '#4CAF50',
+    paddingVertical: 18,
+    borderRadius: 12,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.15,
+    shadowRadius: 4,
+    elevation: 4,
+    width: '100%',
+    alignSelf: 'stretch',
   },
   savePlanButtonText: {
     color: 'white',
     fontSize: 16,
-    fontWeight: '600',
+    fontWeight: 'bold',
   },
   startWorkoutButton: {
     flex: 2,
@@ -1014,6 +1376,26 @@ const styles = StyleSheet.create({
     color: 'white',
     fontSize: 18,
     fontWeight: 'bold',
+  },
+  completedButton: {
+    backgroundColor: '#28a745',
+    paddingVertical: 18,
+    borderRadius: 12,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.15,
+    shadowRadius: 4,
+    elevation: 4,
+    opacity: 0.7,
+  },
+  completedButtonText: {
+    color: 'white',
+    fontSize: 18,
+    fontWeight: 'bold',
+  },
+  continueButton: {
+    backgroundColor: '#ff9800',
   },
 });
 

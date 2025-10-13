@@ -1,6 +1,6 @@
-import { Picker } from '@react-native-picker/picker';
-import React from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import AppPicker from '../../AppPicker';
+import React, { useState } from 'react';
+import { Text, TextInput, View } from 'react-native';
 import {
     setAccountabilityPreference,
     setIntrinsicMotivations,
@@ -19,93 +19,109 @@ const MotivationStep: React.FC = () => {
     accountabilityPreference,
   } = useAppSelector((state) => state.userOnboarding);
 
-  // Helper function to handle array inputs (comma separated)
-  const handleArrayInput = (text: string, setter: (value: string[]) => void) => {
-    const items = text.split(',').map(item => item.trim()).filter(item => item !== '');
-    setter(items);
-  };
+  // Local raw text state so spaces remain visible while typing
+  const [intrinsicText, setIntrinsicText] = useState<string>(intrinsicMotivations.join(', '));
+  const [obstaclesText, setObstaclesText] = useState<string>(mainObstacles.join(', '));
+  const [rewardsText, setRewardsText] = useState<string>(rewardMechanisms.join(', '));
+
+  // Note: Avoid syncing local text on store updates to preserve typed spaces during editing.
+
+  // Parser to sanitize for storage only
+  const parseCommaSeparated = (text: string): string[] =>
+    text
+      .split(',')
+      .map((item) => item.replace(/\s+/g, ' ').trim())
+      .filter((item) => item.length > 0);
 
   return (
-    <View style={styles.container}>
-      <Text style={styles.sectionTitle}>Motivation & Behavioral Cues</Text>
+    <View className="p-[10px]">
+      <Text className="text-[18px] font-semibold mb-5 text-[#333]">Motivation & Behavioral Cues</Text>
       
-      <View style={styles.formGroup}>
-        <Text style={styles.label}>What motivates you to exercise? (comma separated)</Text>
+      <View className="mb-5">
+        <Text className="text-[16px] mb-2 font-medium text-[#444]">What motivates you to exercise? (comma separated)</Text>
         <TextInput
-          style={styles.input}
-          value={intrinsicMotivations.join(', ')}
-          onChangeText={(text) => handleArrayInput(text, (items) => dispatch(setIntrinsicMotivations(items)))}
+          className="border border-[#ccc] rounded-[5px] p-3 text-[16px] bg-white"
+          value={intrinsicText}
+          onChangeText={(text) => {
+            setIntrinsicText(text);
+            dispatch(setIntrinsicMotivations(parseCommaSeparated(text)));
+          }}
           placeholder="e.g. feeling strong, stress relief, better sleep, confidence"
           multiline
           numberOfLines={3}
         />
-        <Text style={styles.helperText}>
+        <Text className="text-[12px] text-[#666] mt-[5px]">
           List your internal motivations - why fitness matters to you personally
         </Text>
       </View>
 
-      <View style={styles.formGroup}>
-        <Text style={styles.label}>Main obstacles to exercise (comma separated)</Text>
+      <View className="mb-5">
+        <Text className="text-[16px] mb-2 font-medium text-[#444]">Main obstacles to exercise (comma separated)</Text>
         <TextInput
-          style={styles.input}
-          value={mainObstacles.join(', ')}
-          onChangeText={(text) => handleArrayInput(text, (items) => dispatch(setMainObstacles(items)))}
+          className="border border-[#ccc] rounded-[5px] p-3 text-[16px] bg-white"
+          value={obstaclesText}
+          onChangeText={(text) => {
+            setObstaclesText(text);
+            dispatch(setMainObstacles(parseCommaSeparated(text)));
+          }}
           placeholder="e.g. time, energy, motivation, weather, work schedule"
           multiline
           numberOfLines={3}
         />
-        <Text style={styles.helperText}>
+        <Text className="text-[12px] text-[#666] mt-[5px]">
           What typically prevents you from working out? We'll help you plan around these.
         </Text>
       </View>
 
-      <View style={styles.formGroup}>
-        <Text style={styles.label}>Reward mechanisms (comma separated)</Text>
+      <View className="mb-5">
+        <Text className="text-[16px] mb-2 font-medium text-[#444]">Reward mechanisms (comma separated)</Text>
         <TextInput
-          style={styles.input}
-          value={rewardMechanisms.join(', ')}
-          onChangeText={(text) => handleArrayInput(text, (items) => dispatch(setRewardMechanisms(items)))}
+          className="border border-[#ccc] rounded-[5px] p-3 text-[16px] bg-white"
+          value={rewardsText}
+          onChangeText={(text) => {
+            setRewardsText(text);
+            dispatch(setRewardMechanisms(parseCommaSeparated(text)));
+          }}
           placeholder="e.g. new workout clothes, massage, favorite meal, rest day"
           multiline
           numberOfLines={3}
         />
-        <Text style={styles.helperText}>
+        <Text className="text-[12px] text-[#666] mt-[5px]">
           How do you like to reward yourself for achieving fitness goals?
         </Text>
       </View>
 
-      <View style={styles.formGroup}>
-        <Text style={styles.label}>Accountability Preference</Text>
-        <View style={styles.pickerContainer}>
-          <Picker
-            selectedValue={accountabilityPreference}
-                         onValueChange={(value: string) => dispatch(setAccountabilityPreference(value))}
-            style={styles.picker}
-          >
-            <Picker.Item label="How do you stay accountable?" value="" />
-            <Picker.Item label="Self-accountability" value="self" />
-            <Picker.Item label="Workout partner" value="partner" />
-            <Picker.Item label="Personal trainer" value="trainer" />
-            <Picker.Item label="Online community" value="online_community" />
-            <Picker.Item label="Family/friends check-ins" value="family_friends" />
-            <Picker.Item label="App notifications/reminders" value="app_reminders" />
-            <Picker.Item label="No specific preference" value="none" />
-          </Picker>
-        </View>
+      <View className="mb-5">
+        <Text className="text-[16px] mb-2 font-medium text-[#444]">Accountability Preference</Text>
+        <AppPicker
+          items={[
+            { label: '🧭 Self-accountability', value: 'self' },
+            { label: '👫 Workout partner', value: 'partner' },
+            { label: '🧑‍🏫 Personal trainer', value: 'trainer' },
+            { label: '🌐 Online community', value: 'online_community' },
+            { label: '👪 Family/friends check-ins', value: 'family_friends' },
+            { label: '🔔 App notifications/reminders', value: 'app_reminders' },
+            { label: '🙌 No specific preference', value: 'none' },
+          ]}
+          selectedValue={accountabilityPreference}
+          onValueChange={(value: string) => dispatch(setAccountabilityPreference(value))}
+          placeholder="🧩 How do you stay accountable?"
+          modalTitle="🧩 Accountability Preference"
+        />
       </View>
 
-      <View style={styles.successBox}>
-        <Text style={styles.successTitle}>🎯 You're Almost Done!</Text>
-        <Text style={styles.successText}>
+      <View className="bg-[#d4edda] p-[15px] rounded-[5px] mt-5 border-l-4 border-[#28a745]">
+        <Text className="font-semibold mb-[5px] text-[#155724] text-[16px]">🎯 You're Almost Done!</Text>
+        <Text className="text-[#155724] leading-5">
           Thank you for taking the time to complete this comprehensive fitness profile. 
           This information will help us create a personalized workout plan that fits your lifestyle, 
           preferences, and goals.
         </Text>
       </View>
 
-      <View style={styles.nextStepsBox}>
-        <Text style={styles.nextStepsTitle}>What happens next?</Text>
-        <Text style={styles.nextStepsText}>
+      <View className="bg-[#f8f9fa] p-[15px] rounded-[5px] mt-[15px]">
+        <Text className="font-semibold mb-[10px] text-[#333]">What happens next?</Text>
+        <Text className="text-[#666] leading-[22px]">
           • We'll analyze your responses{'\n'}
           • Create a customized workout plan{'\n'}
           • Set up progress tracking{'\n'}
@@ -115,82 +131,4 @@ const MotivationStep: React.FC = () => {
     </View>
   );
 };
-
-const styles = StyleSheet.create({
-  container: {
-    padding: 10,
-  },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: '600',
-    marginBottom: 20,
-    color: '#333',
-  },
-  formGroup: {
-    marginBottom: 20,
-  },
-  label: {
-    fontSize: 16,
-    marginBottom: 8,
-    fontWeight: '500',
-    color: '#444',
-  },
-  pickerContainer: {
-    borderWidth: 1,
-    borderColor: '#ccc',
-    borderRadius: 5,
-    backgroundColor: 'white',
-  },
-  picker: {
-    height: 50,
-  },
-  input: {
-    borderWidth: 1,
-    borderColor: '#ccc',
-    borderRadius: 5,
-    padding: 12,
-    fontSize: 16,
-    backgroundColor: 'white',
-    textAlignVertical: 'top',
-  },
-  helperText: {
-    fontSize: 12,
-    color: '#666',
-    marginTop: 5,
-  },
-  successBox: {
-    backgroundColor: '#d4edda',
-    padding: 15,
-    borderRadius: 5,
-    marginTop: 20,
-    borderLeftWidth: 4,
-    borderLeftColor: '#28a745',
-  },
-  successTitle: {
-    fontWeight: '600',
-    marginBottom: 5,
-    color: '#155724',
-    fontSize: 16,
-  },
-  successText: {
-    color: '#155724',
-    lineHeight: 20,
-  },
-  nextStepsBox: {
-    backgroundColor: '#f8f9fa',
-    padding: 15,
-    borderRadius: 5,
-    marginTop: 15,
-  },
-  nextStepsTitle: {
-    fontWeight: '600',
-    marginBottom: 10,
-    color: '#333',
-  },
-  nextStepsText: {
-    color: '#666',
-    lineHeight: 22,
-  },
-});
-
 export default MotivationStep;

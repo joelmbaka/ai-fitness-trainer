@@ -15,9 +15,9 @@ class Exercise(BaseModel):
 
 class WorkoutDay(BaseModel):
     day_number: int = Field(description="Day number in the plan (1, 2, 3, etc.)")
-    day_name: str = Field(description="Day name (e.g., 'Upper Body Strength', 'Rest Day')")
     workout_type: str = Field(description="Type of workout (strength, cardio, flexibility, rest)")
     estimated_duration: int = Field(description="Estimated workout duration in minutes")
+    date: Optional[str] = Field(default=None, description="Calendar date for this day (YYYY-MM-DD)")
     exercises: List[Exercise] = Field(description="List of exercises for this day")
     warm_up: List[str] = Field(description="Warm-up routine")
     cool_down: List[str] = Field(description="Cool-down routine")
@@ -33,7 +33,7 @@ class WorkoutPlan(BaseModel):
     plan_id: str = Field(description="Unique identifier for this plan")
     user_goal: str = Field(description="User's primary fitness goal")
     plan_duration_weeks: int = Field(description="Total duration of the plan in weeks")
-    start_date: date = Field(description="When the plan should start")
+    start_date: str = Field(description="When the plan should start (YYYY-MM-DD)")
     difficulty_level: str = Field(description="Overall difficulty: beginner, intermediate, advanced")
     equipment_required: List[str] = Field(description="All equipment needed for this plan")
     weeks: List[WeekPlan] = Field(description="Weekly breakdown of the plan")
@@ -62,6 +62,8 @@ class UserPreferences(BaseModel):
 class GenerateWorkoutPlanRequest(BaseModel):
     user_preferences: UserPreferences
     start_date: str = Field(description="When to start the plan (YYYY-MM-DD)")
+    client_timezone: Optional[str] = Field(default=None, description="Client IANA timezone, e.g., 'America/Los_Angeles'")
+    client_local_date: Optional[str] = Field(default=None, description="Client's local calendar date at request time (YYYY-MM-DD)")
 
 class GenerateWorkoutPlanResponse(BaseModel):
     success: bool

@@ -6,6 +6,8 @@ import { persistReducer, persistStore } from 'redux-persist';
 interface UserOnboardingState {
   // Onboarding status
   isOnboardingCompleted: boolean;
+  // Basic identity
+  userName: string;
   
   // Goal & Time Horizon
   primaryObjective: string; // muscle gain, fat loss, endurance, general health
@@ -80,6 +82,7 @@ interface WorkoutState {
 const initialState: UserOnboardingState = {
   // Onboarding status
   isOnboardingCompleted: false,
+  userName: "",
   
   // Goal & Time Horizon
   primaryObjective: "",
@@ -158,6 +161,9 @@ const userOnboardingSlice = createSlice({
     // Onboarding status
     setOnboardingCompleted: (state, action: PayloadAction<boolean>) => {
       state.isOnboardingCompleted = action.payload;
+    },
+    setUserName: (state, action: PayloadAction<string>) => {
+      state.userName = action.payload;
     },
     
     // Goal & Time Horizon
@@ -312,6 +318,7 @@ const userOnboardingSlice = createSlice({
 export const {
   // Onboarding status
   setOnboardingCompleted,
+  setUserName,
   
   // Goal & Time Horizon
   setPrimaryObjective,
@@ -406,17 +413,48 @@ export const {
   incrementDay,
 } = workoutSlice.actions;
 
+// Coins / Gamification slice
+interface CoinsState {
+  balance: number;
+  totalEarned: number;
+}
+
+const coinsInitialState: CoinsState = {
+  balance: 0,
+  totalEarned: 0,
+};
+
+const coinsSlice = createSlice({
+  name: 'coins',
+  initialState: coinsInitialState,
+  reducers: {
+    addCoins: (state, action: PayloadAction<number>) => {
+      const amt = Math.max(0, action.payload || 0);
+      state.balance += amt;
+      state.totalEarned += amt;
+    },
+    spendCoins: (state, action: PayloadAction<number>) => {
+      const amt = Math.max(0, action.payload || 0);
+      state.balance = Math.max(0, state.balance - amt);
+    },
+    resetCoins: () => coinsInitialState,
+  },
+});
+
+export const { addCoins, spendCoins, resetCoins } = coinsSlice.actions;
+
 // Persist configuration
 const persistConfig = {
   key: 'root',
   storage: AsyncStorage,
-  whitelist: ['userOnboarding', 'workout'], // Only persist these reducers
+  whitelist: ['userOnboarding', 'workout', 'coins'], // Only persist these reducers
 };
 
 // Combine reducers
 const rootReducer = combineReducers({
   userOnboarding: userOnboardingSlice.reducer,
   workout: workoutSlice.reducer,
+  coins: coinsSlice.reducer,
 });
 
 // Create persisted reducer

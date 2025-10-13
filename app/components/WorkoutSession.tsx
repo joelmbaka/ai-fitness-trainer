@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
     Dimensions,
     StatusBar,
@@ -8,6 +9,13 @@ import {
     Vibration,
     View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import ExerciseVideo from './ExerciseVideo';
+import ProFeatureNotification from './ProFeatureNotification';
+import { generateDayName } from '../utils/dateUtils';
+import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { useAppDispatch, addCoins } from '../../store';
+import { useCoinAnimation } from '../contexts/CoinAnimationContext';
 
 const { width, height } = Dimensions.get('window');
 
@@ -25,9 +33,9 @@ interface Exercise {
 
 interface WorkoutDay {
   day_number: number;
-  day_name: string;
   workout_type: string;
   estimated_duration: number;
+  date?: string;
   exercises: Exercise[];
   warm_up: string[];
   cool_down: string[];
@@ -38,19 +46,70 @@ interface WorkoutSessionProps {
   workout: WorkoutDay;
   planId: string;
   onComplete: () => void;
-  onExit: () => void;
+  onExit: (sessionProgress?: any) => void;
+  resumeFromPartial?: boolean;
 }
 
-type SessionPhase = 'warmup' | 'exercise' | 'rest' | 'cooldown' | 'complete';
+type SessionPhase = 'warmup' | 'exercise' | 'rest' | 'complete';
 
-const WorkoutSession: React.FC<WorkoutSessionProps> = ({ workout, planId, onComplete, onExit }) => {
+const WorkoutSession: React.FC<WorkoutSessionProps> = ({ workout, planId, onComplete, onExit, resumeFromPartial = false }) => {
   const [currentPhase, setCurrentPhase] = useState<SessionPhase>('warmup');
   const [currentExerciseIndex, setCurrentExerciseIndex] = useState(0);
   const [currentSet, setCurrentSet] = useState(1);
   const [timer, setTimer] = useState(0);
   const [isTimerRunning, setIsTimerRunning] = useState(false);
   const [warmupIndex, setWarmupIndex] = useState(0);
-  const [cooldownIndex, setCooldownIndex] = useState(0);
+  // Removed cooldown page – we now go straight to complete
+  const [showProNotification, setShowProNotification] = useState(false);
+  // Capture session start time once on mount for simple duration stat
+  const [sessionStartTime] = useState<number>(Date.now());
+
+  // Coins & animation
+  const dispatch = useAppDispatch();
+  const { flyCoin } = useCoinAnimation();
+  const primaryButtonRef = React.useRef<View>(null);
+  const finishButtonRef = React.useRef<View>(null);
+
+  // Slide-in animation state
+  const [slideKey, setSlideKey] = useState(0);
+  const [slideDirection, setSlideDirection] = useState<-1 | 0 | 1>(0);
+  const slideX = useSharedValue(0);
+  useLayoutEffect(() => {
+    // Position new screen off-screen based on direction, then slide in
+    slideX.value = slideDirection === 0 ? 0 : slideDirection * width;
+    slideX.value = withTiming(0, { duration: 280, easing: Easing.out(Easing.cubic) });
+  }, [slideKey, slideDirection]);
+  const slideStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: slideX.value }],
+  }));
+
+  // Load partial progress if resuming
+  useEffect(() => {
+    const loadPartialProgress = async () => {
+      if (resumeFromPartial) {
+        try {
+          const today = new Date().toDateString();
+          const partialProgress = await AsyncStorage.getItem('partialWorkouts');
+          if (partialProgress) {
+            const partial = JSON.parse(partialProgress);
+            const todayPartial = partial[today];
+            
+            if (todayPartial) {
+              // Resume from saved position
+              setCurrentExerciseIndex(todayPartial.currentExercise - 1); // Convert to 0-based index
+              setCurrentSet(todayPartial.currentSet);
+              setCurrentPhase('exercise'); // Skip warmup when resuming
+              console.log(`🔄 Resuming workout: Exercise ${todayPartial.currentExercise}, Set ${todayPartial.currentSet}`);
+            }
+          }
+        } catch (error) {
+          console.error('Failed to load partial progress:', error);
+        }
+      }
+    };
+
+    loadPartialProgress();
+  }, [resumeFromPartial]);
 
   const currentExercise = workout.exercises[currentExerciseIndex];
   const totalExercises = workout.exercises.length;
@@ -79,23 +138,30 @@ const WorkoutSession: React.FC<WorkoutSessionProps> = ({ workout, planId, onComp
       // Rest complete, move to next set or exercise
       if (currentSet < currentExercise.sets) {
         setCurrentSet(prev => prev + 1);
+        setSlideDirection(1);
+        setSlideKey(prev => prev + 1);
         setCurrentPhase('exercise');
       } else {
         // Move to next exercise
         if (currentExerciseIndex < totalExercises - 1) {
           setCurrentExerciseIndex(prev => prev + 1);
           setCurrentSet(1);
+          setSlideDirection(1);
+          setSlideKey(prev => prev + 1);
           setCurrentPhase('exercise');
         } else {
-          // All exercises complete, move to cooldown
-          setCurrentPhase('cooldown');
-          setCooldownIndex(0);
+          // All exercises complete -> complete
+          setSlideDirection(1);
+          setSlideKey(prev => prev + 1);
+          setCurrentPhase('complete');
         }
       }
     }
   };
 
   const startRestTimer = () => {
+    setSlideDirection(1);
+    setSlideKey(prev => prev + 1);
     setCurrentPhase('rest');
     setTimer(currentExercise.rest_seconds);
     setIsTimerRunning(true);
@@ -105,14 +171,21 @@ const WorkoutSession: React.FC<WorkoutSessionProps> = ({ workout, planId, onComp
     if (currentSet < currentExercise.sets) {
       startRestTimer();
     } else {
-      // Exercise complete
+      // Exercise complete — award coins and animate from primary button
+      primaryButtonRef.current?.measureInWindow((x, y, w, h) => {
+        flyCoin({ x: x + w / 2, y: y + h / 2 });
+      });
+      dispatch(addCoins(5));
       if (currentExerciseIndex < totalExercises - 1) {
         setCurrentExerciseIndex(prev => prev + 1);
         setCurrentSet(1);
+        setSlideDirection(1);
+        setSlideKey(prev => prev + 1);
         setCurrentPhase('exercise');
       } else {
-        setCurrentPhase('cooldown');
-        setCooldownIndex(0);
+        setSlideDirection(1);
+        setSlideKey(prev => prev + 1);
+        setCurrentPhase('complete');
       }
     }
   };
@@ -128,10 +201,13 @@ const WorkoutSession: React.FC<WorkoutSessionProps> = ({ workout, planId, onComp
       if (currentExerciseIndex < totalExercises - 1) {
         setCurrentExerciseIndex(prev => prev + 1);
         setCurrentSet(1);
+        setSlideDirection(1);
+        setSlideKey(prev => prev + 1);
         setCurrentPhase('exercise');
       } else {
-        setCurrentPhase('cooldown');
-        setCooldownIndex(0);
+        setSlideDirection(1);
+        setSlideKey(prev => prev + 1);
+        setCurrentPhase('complete');
       }
     }
   };
@@ -146,17 +222,11 @@ const WorkoutSession: React.FC<WorkoutSessionProps> = ({ workout, planId, onComp
     if (warmupIndex < workout.warm_up.length - 1) {
       setWarmupIndex(prev => prev + 1);
     } else {
+      setSlideDirection(1);
+      setSlideKey(prev => prev + 1);
       setCurrentPhase('exercise');
       setCurrentExerciseIndex(0);
       setCurrentSet(1);
-    }
-  };
-
-  const nextCooldown = () => {
-    if (cooldownIndex < workout.cool_down.length - 1) {
-      setCooldownIndex(prev => prev + 1);
-    } else {
-      setCurrentPhase('complete');
     }
   };
 
@@ -172,44 +242,74 @@ const WorkoutSession: React.FC<WorkoutSessionProps> = ({ workout, planId, onComp
     return (completedSets / totalSets) * 100;
   };
 
+  const handleExit = () => {
+    // Pass current session progress when exiting
+    const sessionProgress = {
+      currentExerciseIndex,
+      currentSet,
+      progressPercentage: getProgressPercentage(),
+      phase: currentPhase,
+      totalExercises: workout.exercises.length
+    };
+    onExit(sessionProgress);
+  };
+
+  const clearPartialProgress = async () => {
+    try {
+      const today = new Date().toDateString();
+      const partialProgress = await AsyncStorage.getItem('partialWorkouts') || '{}';
+      const partial = JSON.parse(partialProgress);
+      delete partial[today]; // Remove today's partial progress
+      await AsyncStorage.setItem('partialWorkouts', JSON.stringify(partial));
+    } catch (error) {
+      console.error('Failed to clear partial progress:', error);
+    }
+  };
+
+  const handleProFeatureClick = () => {
+    setShowProNotification(true);
+  };
+
   const renderWarmup = () => (
     <View style={styles.phaseContainer}>
-      <Text style={styles.phaseTitle}>🔥 Warm-up</Text>
-      <Text style={styles.phaseProgress}>Prepare your body</Text>
-      
-      <View style={styles.exerciseCard}>
-        <Text style={styles.exerciseName}>
-          {workout.warm_up.length > 0 ? workout.warm_up.join(' • ') : 'Light cardio and stretching'}
-        </Text>
-        <Text style={styles.exerciseInstructions}>
-          Take 5-10 minutes to prepare your body for the workout ahead. Focus on mobility and activation.
-        </Text>
+      <View style={styles.warmupContent}>
+        <Text style={styles.phaseTitle}>🔥 Warm-up</Text>
+        <Text style={styles.phaseProgress}>Prepare your body</Text>
+        
+        <View style={styles.exerciseCard}>
+          <Text style={styles.exerciseName}>
+            {workout.warm_up.length > 0 ? workout.warm_up.join(' • ') : 'Light cardio and stretching'}
+          </Text>
+          <Text style={styles.exerciseInstructions}>
+            Take 5-10 minutes to prepare your body for the workout ahead. Focus on mobility and activation.
+          </Text>
+        </View>
       </View>
 
-      <TouchableOpacity style={styles.primaryButton} onPress={() => {
-        setCurrentPhase('exercise');
-        setCurrentExerciseIndex(0);
-        setCurrentSet(1);
-      }}>
-        <Text style={styles.primaryButtonText}>
-          Start Workout →
-        </Text>
-      </TouchableOpacity>
+      <View style={styles.warmupButtonContainer}>
+        <TouchableOpacity style={styles.warmupButton} onPress={() => {
+          setCurrentPhase('exercise');
+          setCurrentExerciseIndex(0);
+          setCurrentSet(1);
+        }}>
+          <Text style={styles.primaryButtonText}>
+            Start Workout →
+          </Text>
+        </TouchableOpacity>
+      </View>
     </View>
   );
 
   const renderExercise = () => (
     <View style={styles.phaseContainer}>
-      <View style={styles.progressHeader}>
-        <Text style={styles.phaseTitle}>{workout.day_name}</Text>
-        <Text style={styles.phaseProgress}>
-          Exercise {currentExerciseIndex + 1} of {totalExercises}
-        </Text>
-      </View>
-
       <View style={styles.progressBar}>
         <View style={[styles.progressFill, { width: `${getProgressPercentage()}%` }]} />
       </View>
+
+      {/* Exercise Video Component */}
+      <ExerciseVideo 
+        onProFeatureClick={handleProFeatureClick}
+      />
 
       <View style={styles.exerciseCard}>
         <Text style={styles.exerciseName}>{currentExercise.name}</Text>
@@ -231,38 +331,42 @@ const WorkoutSession: React.FC<WorkoutSessionProps> = ({ workout, planId, onComp
           </Text>
         </TouchableOpacity>
         
-        <TouchableOpacity style={styles.primaryButton} onPress={completeSet}>
-          <Text style={styles.primaryButtonText}>
-            {currentSet < currentExercise.sets ? 'Complete Set ✓' : 
-             currentExerciseIndex < totalExercises - 1 ? 'Next Exercise →' : 'Finish Workout ✓'}
-          </Text>
-        </TouchableOpacity>
+        <View ref={primaryButtonRef} style={{ flex: 2 }}>
+          <TouchableOpacity style={[styles.primaryButton, { flex: 1 }]} onPress={completeSet}>
+            <Text style={styles.primaryButtonText}>
+              {currentSet < currentExercise.sets ? 'Complete Set ✓' : 
+               currentExerciseIndex < totalExercises - 1 ? 'Next Exercise →' : 'Finish Workout ✓'}
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
     </View>
   );
 
   const renderRest = () => (
     <View style={styles.phaseContainer}>
-      <Text style={styles.phaseTitle}>😴 Rest Time</Text>
-      <Text style={styles.restInfo}>
-        Set {currentSet - 1} complete • Next: Set {currentSet}
-      </Text>
+      <View style={styles.restContent}>
+        <Text style={styles.phaseTitle}>😴 Rest Time</Text>
+        <Text style={styles.restInfo}>
+          Set {currentSet - 1} complete • Next: Set {currentSet}
+        </Text>
 
-      <View style={styles.timerContainer}>
-        <Text style={styles.timerText}>{formatTime(timer)}</Text>
-        <View style={styles.timerProgress}>
-          <View 
-            style={[
-              styles.timerProgressFill, 
-              { width: `${(timer / currentExercise.rest_seconds) * 100}%` }
-            ]} 
-          />
+        <View style={styles.timerContainer}>
+          <Text style={styles.timerText}>{formatTime(timer)}</Text>
+          <View style={styles.timerProgress}>
+            <View 
+              style={[
+                styles.timerProgressFill, 
+                { width: `${(timer / currentExercise.rest_seconds) * 100}%` }
+              ]} 
+            />
+          </View>
         </View>
-      </View>
 
-      <Text style={styles.nextExercise}>
-        Next: {currentExercise.name} • {currentExercise.reps} reps
-      </Text>
+        <Text style={styles.nextExercise}>
+          Next: {currentExercise.name} • {currentExercise.reps} reps
+        </Text>
+      </View>
 
       <View style={styles.restButtons}>
         <TouchableOpacity style={styles.secondaryButton} onPress={skipRest}>
@@ -281,53 +385,44 @@ const WorkoutSession: React.FC<WorkoutSessionProps> = ({ workout, planId, onComp
     </View>
   );
 
-  const renderCooldown = () => (
-    <View style={styles.phaseContainer}>
-      <Text style={styles.phaseTitle}>❄️ Cool Down</Text>
-      <Text style={styles.phaseProgress}>{cooldownIndex + 1} of {workout.cool_down.length}</Text>
-      
-      <View style={styles.exerciseCard}>
-        <Text style={styles.exerciseName}>{workout.cool_down[cooldownIndex]}</Text>
-        <Text style={styles.exerciseInstructions}>
-          Take deep breaths and let your heart rate return to normal.
-        </Text>
-      </View>
-
-      <TouchableOpacity style={styles.primaryButton} onPress={nextCooldown}>
-        <Text style={styles.primaryButtonText}>
-          {cooldownIndex < workout.cool_down.length - 1 ? 'Next' : 'Complete Workout'} →
-        </Text>
-      </TouchableOpacity>
-    </View>
-  );
-
   const renderComplete = () => (
     <View style={styles.phaseContainer}>
-      <Text style={styles.phaseTitle}>🎉 Workout Complete!</Text>
-      
-      <View style={styles.statsContainer}>
-        <View style={styles.statItem}>
-          <Text style={styles.statValue}>{totalExercises}</Text>
-          <Text style={styles.statLabel}>Exercises</Text>
+      <View style={styles.completeContent}>
+        <Text style={styles.phaseTitle}>🎉 Workout Complete!</Text>
+        
+        <View style={styles.statsContainer}>
+          <View style={styles.statItem}>
+            <Text style={styles.statValue}>{totalExercises}</Text>
+            <Text style={styles.statLabel}>Exercises</Text>
+          </View>
+          <View style={styles.statItem}>
+            <Text style={styles.statValue}>{Math.round((Date.now() - sessionStartTime) / 60000)}</Text>
+            <Text style={styles.statLabel}>Minutes</Text>
+          </View>
         </View>
-        <View style={styles.statItem}>
-          <Text style={styles.statValue}>{workout.exercises.reduce((sum, ex) => sum + ex.sets, 0)}</Text>
-          <Text style={styles.statLabel}>Total Sets</Text>
-        </View>
-        <View style={styles.statItem}>
-          <Text style={styles.statValue}>{workout.estimated_duration}min</Text>
-          <Text style={styles.statLabel}>Duration</Text>
-        </View>
+
+        <Text style={styles.congratsText}>
+          Great job! You've completed your {generateDayName(workout.date, workout.workout_type, workout.day_number)} workout. 
+          Keep up the momentum! 💪
+        </Text>
       </View>
 
-      <Text style={styles.congratsText}>
-        Great job! You've completed your {workout.day_name} workout. 
-        Keep up the momentum! 💪
-      </Text>
-
-      <TouchableOpacity style={styles.primaryButton} onPress={onComplete}>
-        <Text style={styles.primaryButtonText}>Finish & Save Progress</Text>
-      </TouchableOpacity>
+      <View style={styles.completeButtonContainer}>
+        <View ref={finishButtonRef}>
+          <TouchableOpacity style={styles.completeButton} onPress={() => {
+            // Final workout bonus
+            finishButtonRef.current?.measureInWindow((x, y, w, h) => {
+              flyCoin({ x: x + w / 2, y: y + h / 2 });
+            });
+            dispatch(addCoins(20));
+            // Clear any partial progress when completing
+            clearPartialProgress();
+            onComplete();
+          }}>
+            <Text style={styles.primaryButtonText}>Finish Workout ✓</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
     </View>
   );
 
@@ -336,7 +431,6 @@ const WorkoutSession: React.FC<WorkoutSessionProps> = ({ workout, planId, onComp
       case 'warmup': return renderWarmup();
       case 'exercise': return renderExercise();
       case 'rest': return renderRest();
-      case 'cooldown': return renderCooldown();
       case 'complete': return renderComplete();
       default: return renderWarmup();
     }
@@ -347,21 +441,35 @@ const WorkoutSession: React.FC<WorkoutSessionProps> = ({ workout, planId, onComp
       <StatusBar barStyle="light-content" backgroundColor="#1a1a1a" />
       
       {/* Header */}
-      <View style={styles.header}>
-        <TouchableOpacity onPress={onExit} style={styles.exitButton}>
+      <SafeAreaView edges={['top']} style={styles.header}>
+        <TouchableOpacity onPress={() => handleExit()} style={styles.exitButton}>
           <Text style={styles.exitButtonText}>✕</Text>
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>
-          {currentPhase === 'warmup' ? 'Warm-up' :
-           currentPhase === 'exercise' ? 'Exercise' :
-           currentPhase === 'rest' ? 'Rest' :
-           currentPhase === 'cooldown' ? 'Cool-down' : 'Complete'}
-        </Text>
+        <View style={styles.headerCenter}>
+          <Text style={styles.headerTitle}>
+            {currentPhase === 'warmup' ? 'Warm-up' :
+             currentPhase === 'exercise' ? generateDayName(workout.date, workout.workout_type, workout.day_number) :
+             currentPhase === 'rest' ? 'Rest' : 'Complete'}
+          </Text>
+          {currentPhase === 'exercise' && (
+            <Text style={styles.headerSubtitle}>
+              Exercise {currentExerciseIndex + 1} of {totalExercises}
+            </Text>
+          )}
+        </View>
         <View style={styles.placeholder} />
-      </View>
+      </SafeAreaView>
 
-      {/* Content */}
-      {renderContent()}
+      {/* Content with slide-in effect */}
+      <Animated.View style={[{ flex: 1 }, slideStyle]}>
+        {renderContent()}
+      </Animated.View>
+
+      {/* Pro Feature Notification */}
+      <ProFeatureNotification
+        visible={showProNotification}
+        onHide={() => setShowProNotification(false)}
+      />
     </View>
   );
 };
@@ -376,8 +484,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingHorizontal: 20,
-    paddingTop: 50,
-    paddingBottom: 20,
+    paddingTop: 8,
+    paddingBottom: 15,
     backgroundColor: '#2a2a2a',
   },
   exitButton: {
@@ -393,10 +501,21 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: 'bold',
   },
+  headerCenter: {
+    alignItems: 'center',
+    flex: 1,
+  },
   headerTitle: {
     color: 'white',
     fontSize: 20,
     fontWeight: 'bold',
+    textAlign: 'center',
+  },
+  headerSubtitle: {
+    color: '#888',
+    fontSize: 14,
+    textAlign: 'center',
+    marginTop: 2,
   },
   placeholder: {
     width: 40,
@@ -404,7 +523,41 @@ const styles = StyleSheet.create({
   phaseContainer: {
     flex: 1,
     padding: 20,
+    paddingTop: 10,
+    justifyContent: 'flex-start',
+  },
+  warmupContent: {
+    flex: 1,
     justifyContent: 'center',
+  },
+  restContent: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  warmupButtonContainer: {
+    paddingBottom: 40,
+  },
+  warmupButton: {
+    backgroundColor: '#4CAF50',
+    paddingVertical: 16,
+    paddingHorizontal: 32,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  completeContent: {
+    flex: 1,
+    justifyContent: 'center',
+  },
+  completeButtonContainer: {
+    paddingBottom: 40,
+  },
+  completeButton: {
+    backgroundColor: '#4CAF50',
+    paddingVertical: 16,
+    paddingHorizontal: 32,
+    borderRadius: 12,
+    alignItems: 'center',
   },
   progressHeader: {
     alignItems: 'center',
@@ -436,8 +589,9 @@ const styles = StyleSheet.create({
   exerciseCard: {
     backgroundColor: '#2a2a2a',
     borderRadius: 16,
-    padding: 24,
+    padding: 32,
     marginVertical: 20,
+    minHeight: 220,
   },
   exerciseName: {
     color: 'white',

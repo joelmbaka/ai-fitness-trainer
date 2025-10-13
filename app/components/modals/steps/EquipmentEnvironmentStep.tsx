@@ -1,6 +1,6 @@
-import { Picker } from '@react-native-picker/picker';
-import React from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import AppPicker from '../../AppPicker';
+import React, { useState } from 'react';
+import { Text, TextInput, View } from 'react-native';
 import {
     setEquipmentList,
     setSpaceLimitations, setTrainingEnvironment, useAppDispatch, useAppSelector
@@ -14,68 +14,77 @@ const EquipmentEnvironmentStep: React.FC = () => {
     spaceLimitations,
   } = useAppSelector((state) => state.userOnboarding);
 
-  // Helper function to handle array inputs (comma separated)
-  const handleEquipmentInput = (text: string) => {
-    const items = text.split(',').map(item => item.trim()).filter(item => item !== '');
-    dispatch(setEquipmentList(items));
-  };
+  // Local state to keep raw text so spaces remain visible while typing
+  const [equipmentText, setEquipmentText] = useState<string>(equipmentList.join(', '));
+
+  // Note: we intentionally avoid syncing local text from store on each change
+  // to ensure user-typed spaces remain visible while editing.
+
+  // Parse comma-separated text to an array (sanitize items for storage)
+  const parseCommaSeparated = (text: string): string[] =>
+    text
+      .split(',')
+      .map((item) => item.replace(/\s+/g, ' ').trim())
+      .filter((item) => item.length > 0);
 
   return (
-    <View style={styles.container}>
-      <Text style={styles.sectionTitle}>Equipment & Environment</Text>
+    <View className="p-[10px]">
+      <Text className="text-[18px] font-semibold mb-5 text-[#333]">Equipment & Environment</Text>
       
-      <View style={styles.formGroup}>
-        <Text style={styles.label}>Where will you train?</Text>
-        <View style={styles.pickerContainer}>
-          <Picker
-            selectedValue={trainingEnvironment}
-                         onValueChange={(value: string) => dispatch(setTrainingEnvironment(value))}
-            style={styles.picker}
-          >
-            <Picker.Item label="Select training environment" value="" />
-            <Picker.Item label="Home" value="home" />
-            <Picker.Item label="Commercial Gym" value="gym" />
-            <Picker.Item label="Outdoors" value="outdoors" />
-            <Picker.Item label="Hybrid (mix of locations)" value="hybrid" />
-            <Picker.Item label="Office/Workplace" value="workplace" />
-            <Picker.Item label="Hotel/Travel" value="travel" />
-          </Picker>
-        </View>
+      <View className="mb-5">
+        <Text className="text-[16px] mb-2 font-medium text-[#444]">Where will you train?</Text>
+        <AppPicker
+          items={[
+            { label: '🏠 Home', value: 'home' },
+            { label: '🏋️ Commercial Gym', value: 'gym' },
+            { label: '🌳 Outdoors', value: 'outdoors' },
+            { label: '🔀 Hybrid (mix of locations)', value: 'hybrid' },
+            { label: '🏢 Office/Workplace', value: 'workplace' },
+            { label: '🧳 Hotel/Travel', value: 'travel' },
+          ]}
+          selectedValue={trainingEnvironment}
+          onValueChange={(value: string) => dispatch(setTrainingEnvironment(value))}
+          placeholder="📍 Select training environment"
+          modalTitle="📍 Training Environment"
+        />
       </View>
 
-      <View style={styles.formGroup}>
-        <Text style={styles.label}>Available Equipment (comma separated)</Text>
+      <View className="mb-5">
+        <Text className="text-[16px] mb-2 font-medium text-[#444]">Available Equipment (comma separated)</Text>
         <TextInput
-          style={styles.input}
-          value={equipmentList.join(', ')}
-          onChangeText={handleEquipmentInput}
+          className="border border-[#ccc] rounded-[5px] p-3 text-[16px] bg-white"
+          value={equipmentText}
+          onChangeText={(text) => {
+            setEquipmentText(text);
+            dispatch(setEquipmentList(parseCommaSeparated(text)));
+          }}
           placeholder="e.g. dumbbells, barbell, pull-up bar, bands"
           multiline
           numberOfLines={3}
         />
-        <Text style={styles.helperText}>
+        <Text className="text-[12px] text-[#666] mt-[5px]">
           List all equipment you have access to for your workouts
         </Text>
       </View>
 
-      <View style={styles.formGroup}>
-        <Text style={styles.label}>Space Limitations</Text>
+      <View className="mb-5">
+        <Text className="text-[16px] mb-2 font-medium text-[#444]">Space Limitations</Text>
         <TextInput
-          style={styles.input}
+          className="border border-[#ccc] rounded-[5px] p-3 text-[16px] bg-white"
           value={spaceLimitations}
           onChangeText={(text) => dispatch(setSpaceLimitations(text))}
           placeholder="e.g. small apartment, low ceiling, limited floor space"
           multiline
           numberOfLines={2}
         />
-        <Text style={styles.helperText}>
+        <Text className="text-[12px] text-[#666] mt-[5px]">
           Describe any space constraints that might limit your workout options
         </Text>
       </View>
 
-      <View style={styles.infoBox}>
-        <Text style={styles.infoTitle}>Why this matters</Text>
-        <Text style={styles.infoText}>
+      <View className="bg-[#e8f4fd] p-[15px] rounded-[5px] mt-5">
+        <Text className="font-semibold mb-[5px] text-[#0066cc]">Why this matters</Text>
+        <Text className="text-[#444] leading-5">
           Your available equipment and training environment will help us create workouts that are 
           realistic and achievable with what you have access to.
         </Text>
@@ -83,64 +92,4 @@ const EquipmentEnvironmentStep: React.FC = () => {
     </View>
   );
 };
-
-const styles = StyleSheet.create({
-  container: {
-    padding: 10,
-  },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: '600',
-    marginBottom: 20,
-    color: '#333',
-  },
-  formGroup: {
-    marginBottom: 20,
-  },
-  label: {
-    fontSize: 16,
-    marginBottom: 8,
-    fontWeight: '500',
-    color: '#444',
-  },
-  pickerContainer: {
-    borderWidth: 1,
-    borderColor: '#ccc',
-    borderRadius: 5,
-    backgroundColor: 'white',
-  },
-  picker: {
-    height: 50,
-  },
-  input: {
-    borderWidth: 1,
-    borderColor: '#ccc',
-    borderRadius: 5,
-    padding: 12,
-    fontSize: 16,
-    backgroundColor: 'white',
-    textAlignVertical: 'top',
-  },
-  helperText: {
-    fontSize: 12,
-    color: '#666',
-    marginTop: 5,
-  },
-  infoBox: {
-    backgroundColor: '#e8f4fd',
-    padding: 15,
-    borderRadius: 5,
-    marginTop: 20,
-  },
-  infoTitle: {
-    fontWeight: '600',
-    marginBottom: 5,
-    color: '#0066cc',
-  },
-  infoText: {
-    color: '#444',
-    lineHeight: 20,
-  },
-});
-
 export default EquipmentEnvironmentStep;

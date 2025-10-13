@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { Picker } from '@react-native-picker/picker';
-import { useAppDispatch, useAppSelector } from '../../store';
+import { useAppDispatch, useAppSelector } from '../../../store';
 import {
   setPrimaryObjective,
   setTrainingAge,
@@ -20,14 +20,15 @@ import {
   setPreferredTrainingStyle,
   setTrainingEnvironment,
   setBodyCompositionWeight,
-} from '../../store';
+} from '../../../store';
 
 interface EditProfileModalProps {
   visible: boolean;
   onClose: () => void;
+  onSaved?: () => void;
 }
 
-export default function EditProfileModal({ visible, onClose }: EditProfileModalProps) {
+export default function EditProfileModal({ visible, onClose, onSaved }: EditProfileModalProps) {
   const dispatch = useAppDispatch();
   const userPreferences = useAppSelector((state) => state.userOnboarding);
   
@@ -77,6 +78,7 @@ export default function EditProfileModal({ visible, onClose }: EditProfileModalP
     dispatch(setBodyCompositionWeight(formData.weight));
 
     Alert.alert('Success', 'Profile updated successfully!');
+    if (onSaved) onSaved();
     onClose();
   };
 
@@ -317,6 +319,7 @@ const styles = StyleSheet.create({
   },
   picker: {
     height: 50,
+    color: '#333',
   },
   textInput: {
     backgroundColor: 'white',

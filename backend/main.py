@@ -5,7 +5,7 @@ import uvicorn
 from models import GenerateWorkoutPlanRequest, GenerateWorkoutPlanResponse, WorkoutPlan, UserPreferences
 from crews.exercise_planner import exercise_planner_crew
 import json
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 
 app = FastAPI(title="AI Fitness Trainer API", version="1.0.0")
 
@@ -33,7 +33,9 @@ async def generate_workout_plan(request: GenerateWorkoutPlanRequest):
         # Call CrewAI to generate structured workout plan
         crew_result = exercise_planner_crew.kickoff(inputs={
             "user_preferences": user_prefs_str,
-            "start_date": request.start_date
+            "start_date": request.start_date,
+            "client_timezone": request.client_timezone or "UTC",
+            "client_local_date": request.client_local_date or request.start_date,
         })
         
         # Access the structured Pydantic output
@@ -45,6 +47,25 @@ async def generate_workout_plan(request: GenerateWorkoutPlanRequest):
             # This shouldn't happen with output_pydantic, but good to have as backup
             raise ValueError("CrewAI did not return structured output")
         
+        # Ensure start_date and backfill any missing per-day dates
+        start_date_dt = datetime.strptime(request.start_date, "%Y-%m-%d").date()
+        try:
+            workout_plan.start_date = request.start_date  # Keep as string
+        except Exception:
+            pass
+
+        # Backfill sequential dates across all weeks/days if missing
+        current_date = start_date_dt
+        for week in workout_plan.weeks:
+            for day in week.workout_days:
+                if getattr(day, "date", None) is None:
+                    try:
+                        day.date = current_date.strftime("%Y-%m-%d")  # Convert to string
+                    except Exception:
+                        pass
+                # advance by one day regardless
+                current_date = current_date + timedelta(days=1)
+
         return GenerateWorkoutPlanResponse(
             success=True,
             workout_plan=workout_plan
@@ -125,9 +146,9 @@ def create_mock_workout_plan(preferences: UserPreferences, start_date: str) -> W
     
     workout_day = WorkoutDay(
         day_number=1,
-        day_name="Full Body Strength",
         workout_type="strength",
         estimated_duration=30,
+        date=start_date,
         exercises=exercises,
         warm_up=["5 minutes light cardio", "Dynamic stretching"],
         cool_down=["5 minutes stretching", "Deep breathing"],
@@ -145,7 +166,7 @@ def create_mock_workout_plan(preferences: UserPreferences, start_date: str) -> W
         plan_id="plan_001",
         user_goal=preferences.primary_objective,
         plan_duration_weeks=4,
-        start_date=datetime.strptime(start_date, "%Y-%m-%d").date(),
+        start_date=start_date,
         difficulty_level=preferences.training_age,
         equipment_required=preferences.equipment_list,
         weeks=[week_plan],
@@ -157,9 +178,10 @@ def create_mock_workout_plan(preferences: UserPreferences, start_date: str) -> W
 
 
 def main() -> None:
-    """Run the FastAPI application using uvicorn main:app --reload --host 0.0.0.0 --port 8000"""
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    """Run the FastAPI application using 
+uvicorn main:app --reload --host 0.0.0.0 --port 8081
+    """
+    uvicorn.run("main:app", host="0.0.0.0", port=8081, reload=True)
 
-# cli: uvicorn main:app --reload --port 8000
 if __name__ == "__main__":
     main()
